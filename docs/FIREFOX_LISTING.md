@@ -37,7 +37,7 @@ In the Apps view of VSC you get, for each tab with sound:
 - Ducking: a tab gets quieter while another tab or app plays
 - One click to jump to the tab
 
-You need VSC on the same Mac: [ADD THE DOWNLOAD LINK]
+You need VSC on the same Mac: https://github.com/fxk3ng/VSC/releases/latest
 
 Good to know: the volume of a tab can be turned down, not above 100 %. Sound that a page makes without a video or audio element (some games) can be muted, but not turned down.
 
@@ -63,11 +63,11 @@ Tabs in private windows are only included if you allow the add-on in private win
 
 The add-on is the counterpart of VSC, a macOS app (macOS 14.4 or later). Without the app it tries to reach http://127.0.0.1:8777 once a second and changes nothing in any page.
 
-To test: install VSC from [ADD THE DOWNLOAD LINK], open it, open Apps, and play a video in Firefox. The tab appears below Firefox with volume, mute, play/pause and level.
+To test: install VSC from https://github.com/fxk3ng/VSC/releases/latest, open it, open Apps, and play a video in Firefox. The tab appears below Firefox with volume, mute, play/pause and level.
 
 Permissions:
 - <all_urls>: media can be on any site. The add-on sets the volume of video and audio elements, pauses them, reads the Media Session metadata, and measures the level (meter.js, with captureStream; it only listens while several tabs play, and only measures while the mixer is open).
 - tabs: title, address and audible/muted state for the list, and to mute or select a tab.
 - http://127.0.0.1:8777/*: the only address data is sent to.
 
-tabs.executeScript is used with code strings that are part of background.js. No code is loaded from anywhere. The commands from VSC are a fixed list: playpause, volume, mute, activate. All code is written by hand; nothing is minified or generated. Source: [ADD THE LINK TO THE SOURCE]
+tabs.executeScript is used with code strings that are part of background.js. No code is loaded from anywhere. The commands from VSC are a fixed list: playpause, volume, mute, activate. All code is written by hand; nothing is minified or generated. Source: https://github.com/fxk3ng/VSC
