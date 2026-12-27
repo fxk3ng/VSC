@@ -1,0 +1,194 @@
+# Building and changing VSC
+
+| Part | Folder | What it is | Licence |
+|---|---|---|---|
+| Driver | `driver/` | BlackHole 0.7.1 with other names, sound device "VSC 16ch" (see [driver/README.md](../driver/README.md)). No processing | GPL-3.0 |
+| Engine | `engine/` | JUCE 8 app: sound processing, app volumes, control server on port 8777 | AGPL-3.0 |
+| Web UI | `webui/` | React, TypeScript, Vite. Copied into the app | AGPL-3.0 |
+| Extensions | `chrome-extension/`, `firefox-extension/` | Volume and transport per browser tab | AGPL-3.0 |
+
+## Signal flow
+
+```
+             apps / system audio                         a DAW records
+                     │                                   VSC 16ch  ▲
+                     ▼                                              │
+   ┌─────────  VSC 16ch (loopback)  ──────────┐        ┌───────────┘
+   │  OUTPUT path                             │        │  INPUT path (optional)
+   │  VSC in → mixer → per-channel EQ → phys  │        │  mic → per-channel EQ → mixer → VSC out
+   └──────────────────────┬───────────────────┘        └───────────▲──────────────
+                          ▼                                         │
+                  physical output                          physical input (mic/interface)
+```
+
+There are three modes, `headphones`, `loudspeakers` (2.0 / 2.1) and `multichannel`. Headphones and plain 2.0 take the path in the drawing. With a subwoofer
+or in multichannel: VSC in → `Router::process` (faders and wires of the sources; without the upmix a fixed 1:1 matrix, `direct`) → plugin → `Upmix` or nothing →
+`BassManager` → `SignalPatch` → `Router::finish` (faders of the outputs, master) → EQ → room EQ.
+
+- **Signals** have fixed places: L R C Sub Ls Rs, then Lb Rb or Tl Tr, with a gap for what is not there. That is also the order in which films play into VSC 16ch.
+- `BassManager` is the crossover: Linkwitz-Riley of 4th order, a frequency for each signal, all bass into the signal Sub. LFE is 10 dB louder and ends at 120 Hz. With the
+  upmix the centre goes there 3 dB louder, because it was taken from left and right.
+- `SignalPatch` brings the signals to the channels of the output: level, phase, 1/√n for a signal on n outputs, +3 dB if the upmix is on, at most two outputs are used and the centre is not on
+  one alone. Each output waits (farthest distance − its own) / 343 m/s, a subwoofer also its own delay (at most 80 ms).
+- `OutputPatch::Plan` lists the channels of the device that are used, up to 16, the pair for left and right first; EQ, room EQ, output faders, `outputs` of the meters and `channels` of a measurement
+  are in this order. `ControlServer::wiredFor` decides what goes where, `planFor` makes the plan and tells the upmix which surround signals share an output with the front (`Settings::dry`,
+  `joined`): those play without delay and phase, or the output would be a comb filter. New wires glide; only another list, layout or `split` (a subwoofer is connected) goes through the fade of `OutputPatch`.
+- An output without such a setup still has at most eight channels (`numOutputs`).
+- A measurement goes past all of it, one channel after the other. The check goes through all of it, one signal after the other.
+
+**Several loudspeakers from one measurement** (`webui/src/bass.ts`, no interface in there). All sweeps are in one recording and overlap (Majdak, Balazs and Laback 2007): the next one starts
+`max(1.5, 2.7 L)` s later, L = T / ln(f2/f1), so that its harmonics up to the 3rd land behind the sound of the one before. `Shot.lag` says when each arrived; everything else needs only differences,
+so the latency of the devices does not matter.
+
+- `plan()`: levels to the quietest one, distances from the arrival, crossover 80 Hz or half an octave above the lower end of the loudspeaker, level of the subwoofers without what the room adds, and when
+  they join in (the whole of both should be heard around each crossover; ±25 ms, both polarities).
+- `even()`: Welti and Devantier 2006, without their filters. `absorb()`: the double bass array, with delay and level found by what is left 30 ms after the first wave. A longer window would also accept a delay that is one round trip through the room too long.
+- `arriving()`: what one loudspeaker and the subwoofers do together at each place, as set up now. `useStages.ts` designs from it: each loudspeaker on its own above its crossover, all subwoofers one common set
+  below 1.1 times the highest one, and the target curve as a set for all channels. Filters in the bass would otherwise undo how the subwoofers work together.
+- In tests, `webui/e2e/system.spec.ts` has an engine that really plays: loudspeakers in a calculated room, with the crossover, delays and filters it was sent.
+
+The EQ of the output is two racks in a row: the device stage (`getEq`, headphones or loudspeakers) and the room
+stage (`getRoomEq`). Both are kept for each of the two and for each output device; presets hold only the first.
+`POST /api/eq` with a `room` object sets both at once, `/api/eq/room` only the second.
+
+A plugin (VST3 or Audio Unit) sits on the side of the apps, so that corrections stay next to the hardware: in the output after the mixer and before the
+device stage, in the input after the EQ and before the mixer. `PluginSlot.h` is the audio part (delay of the other channels, fades, exchange
+without a click, what to do with NaN); it takes no lock it could wait for. `PluginHost.*` finds, loads and shows plugins, all on the message
+thread, and keeps their settings in `plugins.json`. A sweep skips the plugin. Two things keep a bad one from doing harm:
+
+- `Contents/Helpers/vsc-plugin-check` (`PluginCheckMain.cpp`) opens each VST3 plugin in a process of its own for the list, and any plugin for a
+  run with noise before the first use. It has 30 seconds. The list of Audio Units comes from macOS, without loading one (`AudioUnits.mm`).
+- `plugin-starting.txt` in the settings folder names a plugin while it starts and 30 seconds longer. If it is there at the next start, VSC ended
+  in between, and that plugin is left out until the user tries again.
+
+Whatever loads plugins must export no symbols (`-no_exported_symbols`). Many plugins contain JUCE, too, and macOS would merge its symbols
+with ours; that crashed in the tests.
+
+Measurements are one file each (`engine/Source/MeasurementStore.h` describes the format). The engine only checks the
+frame and stores them; the web UI calculates the filters (`webui/src/measure.ts`, `useStages.ts`) from the impulse
+responses each time. Which measurement plays is known by the label of the stage: `<name>, <curve> · measured (3 positions)`.
+
+The setup assistant calculates in `webui/src/placement.ts`: `propose()` (first placement), `listen()` (what one check shows),
+`calibrate()` (fits the room to it), `suggest()` (moves within the limits), `early()` and `explain()` (reflections and their
+surfaces). Below a `trust` of 0.3 it suggests nothing. The outline of a room is a list of corners (`roomShape.ts`), empty for a
+rectangle; `roomModes.ts` finds the resonances of any outline and is checked against M. Dauge's benchmark for an L. `RoomPlan.tsx` draws
+the room and lets the user change it. The tests calculate rooms in another way (`webui/e2e/room.ts`: image sources for rectangles,
+`webui/e2e/waves.ts`: finite differences in time for any outline), so that a mistake in one does not hide in the other.
+
+The input path writes to VSC's output channels; the loopback makes them appear on
+VSC's input, where a DAW captures them. By default the mic is injected onto **VSC
+3/4** — recordable but *not* monitored by the output path (which defaults to VSC
+1/2), so no accidental feedback.
+
+## Build
+
+You need CMake 3.22, Node 20 or newer, and Xcode (the full app, for the driver).
+
+```sh
+scripts/build_engine.sh       # web UI and engine for this Mac
+scripts/build_driver.sh       # driver, into driver/build
+scripts/install_driver.sh     # installs that driver; asks for your password, sound stops for a moment
+scripts/build_release.sh      # everything for a release, into release/
+```
+
+The first engine build downloads JUCE and cpp-httplib and applies `engine/patches/`.
+
+After changing a dependency, run `scripts/collect_licenses.sh`. The version number is in `engine/CMakeLists.txt`,
+`webui/package.json`, both `manifest.json` files and `scripts/build_driver.sh`.
+
+## Test
+
+```sh
+ctest --test-dir engine/build                  # DSP, plugins, HTTP rules, and the real app without audio
+VSC_TEST_JOBS=2 ctest --test-dir engine/build  # if opening audio is slow on this Mac: fewer apps at once
+cd webui && npx playwright test                # web UI against a mocked engine
+packaging/test_uninstall.sh                    # uninstaller, in a temporary folder
+packaging/test_install.sh                      # when the installer restarts coreaudiod, also there
+node browser-extension-test.mjs                # browser extensions, logic
+node browser-extension-live-test.mjs           # and in the real Firefox and Chromium, silently, 30 s
+```
+
+The pictures and the demo in the README come from the real engine in its test mode, with made-up apps, devices and measurements.
+After a change that is visible there (needs `ffmpeg`, takes a minute): `cd webui && npx playwright test -c pictures`
+
+For work on the web UI without audio: `cd webui && npm run build && node dev/mock-engine.mjs`.
+With a running engine: `npm run dev`.
+
+The app itself has switches for tests: `VSC_TEST_NO_AUDIO=1` opens no device and changes no system setting,
+`VSC_TEST_OUTPUTS` names a file with made-up outputs (`uid|channels`), `VSC_TEST_SIGNAL=1` runs the whole chain with a made-up signal,
+`VSC_TEST_PORT` sets the port, `CFFIXED_USER_HOME` gives it a settings folder of its own, and
+`VSC_TEST_PLUGINS` is searched for plugins instead of the folders of the system (and of the Audio Units only those by Apple are listed). Never
+put a real `com.apple.quarantine` on a test plugin, macOS then asks the user about it; `VSC_TEST_QUARANTINE` names another mark. The tests build a plugin that can crash and hang on purpose
+(`engine/tests/plugin/`); it is not part of a release.
+
+## Things to know
+
+- **Never force-quit an engine that hangs while it opens a device.** Once, all sound input of the Mac was
+  stuck afterwards until `sudo killall coreaudiod`.
+- **Restart coreaudiod as rarely as possible.** Apple's `AirPlayXPCHelper` keeps running and seems to register
+  itself twice as often after each restart: it was there 1024 times after 10 installations of VSC, and after the 11th
+  coreaudiod answered no program within 45 s, with one core at 100 %. Restarting the Mac should clear it. So the installer
+  restarts coreaudiod only for a changed driver, and VSC says that it is waiting if there is no answer within 5 s.
+- **Permissions belong to the exact build.** Each local build has a new ad-hoc signature, so macOS may ask
+  again or silently deliver silence. `tccutil reset Microphone com.felix.vsc.engine` clears the old answer.
+- **`launchctl kickstart` does not restart coreaudiod** while System Integrity Protection is on; `killall` does.
+  Never switch that protection off for VSC.
+- **Clock:** VSC 16ch follows the clock of the output device through the driver's rate control
+  (`engine/Source/ClockLock.*`), so there is no resampling and no slow drift into dropouts.
+- **Sleep:** VSC does not count as a reason to keep the Mac awake; an app that plays does.
+
+## Signing with a Developer ID
+
+`build_release.sh` signs ad hoc. With a Developer ID, set `VSC_SIGN_APP` and `VSC_SIGN_PKG` (see the top of the
+script), then run `xcrun notarytool submit` and `xcrun stapler staple` on the `.pkg`. The "Open Anyway" step goes away
+and permissions survive updates.
+
+## Publishing a version
+
+1. Raise the version (see Build), and write what is new into `CHANGELOG.md`. If the interface changed, make new pictures (see Test).
+2. `scripts/publish_github.sh "VSC 1.0.1"` prepares the public commit, then `git push github github:main`.
+3. Clone the public repository somewhere else and run `scripts/build_release.sh` there. So the installer comes from exactly the source that everybody sees.
+4. `gh release create v1.0.1 --draft` with the files in `release/`, look at it, and publish it.
+
+## Web UI
+
+`App.tsx` is the frame, `useEngine.ts` talks to the engine and holds the state, the undo history and what is open. Views: `EqView.tsx`
+(signal chain from `Chain.tsx`; below it `Editor.tsx`, `Measured.tsx`, `ModelSearch.tsx`, `PresetList.tsx` or `OutputOf.tsx`), `RoutingView.tsx`,
+`SignalRouting.tsx` (Routing with more than left and right), `SpeakersView.tsx` (with `speakerSetup.ts`; from a measurement `SystemSetup.tsx` with `bass.ts`), `AppsView.tsx`, `MicView.tsx`, `MeasureView.tsx` (from there `Assistant.tsx` and `Recording.tsx`); `PluginPanel.tsx` is used in the EQ and the microphone view. Rules, checked in `webui/e2e/clarity.spec.ts`:
+
+- Blue is only for what is on. A view, a tab or a card that is open is marked in white; the one next step is a white button.
+- Nothing moves under the pointer: no state changes the weight of a label, and buttons are disabled instead of hidden.
+- Every change to the output EQ can be undone, with its name. A label ends in ` · changed` after a change by hand (`library.ts`).
+
+## REST API
+
+Everything is mirrored per side (`…` / `…/in` = output / input).
+
+| Endpoint | Purpose |
+|---|---|
+| `GET/POST /api/eq` · `/api/eq/in` | Rack `{global, channels[], numChannels}` (+ `bypass` on GET). With `on` in a POST the switch is set too, without it the switch stays |
+| `POST /api/eq/bypass` · `/api/eq/in/bypass` | Bypass `{on}`. Kept for each output, not in presets |
+| `GET/POST /api/speakers` | Setup of the open output in its mode: `{mode, upmix, layout: "2", "3", "4", "5", "7" or "5+2", sub, centre, surround, crossover, solo, speakers: [{role, wires: [channels], level, phase, distance, cut, placed}], subs: [{channel, level, delay, phase, back}]}`. `cut`: Hz, 0 full range, −1 the common crossover. `back` is only a note for the interface. POST any part; `speakers` and `subs` may name just the ones that change; `wires: {role: [channels]}`, or `null` for what fits the output. Answers also `outputs`, `delayMs`, `shared` (too few channels), `custom` (wired by hand), `bus` (the signals in the order of Routing) and `outs` (`[{channel, plays}]`, the channels in the order of EQ); both are empty for headphones and plain 2.0 |
+| `POST /api/speakers/noise` | A short noise from one loudspeaker, `{role, channel}`; the channel is for one of several subwoofers. 409 if it is off or not connected |
+| `POST /api/listening` | `{mode: "headphones", "loudspeakers" or "multichannel", device, channel}` |
+| `GET/POST /api/routing` · `/api/routing/in` | Mixer matrix, per-strip gain/phase, master |
+| `GET /api/output-devices` · `POST /api/output-device` | List / select output |
+| `GET /api/input-devices` · `POST /api/input-device` | List / select input (`{uid}`, `"none"` = off) |
+| `GET/POST /api/audio-settings` | Sample rate + buffer size (`{sampleRate, bufferSize, sampleRates[], bufferSizes[]}`) |
+| `GET /api/app-mixer` · `POST /api/app-mixer/gain` | Apps with volume (`{available, apps[{id,pid,name,icon,level,gain,inUse}]}`). `icon` is a link. `inUse`: its output runs, or it was heard in the last 10 minutes |
+| `GET /api/app-mixer/levels` | Only the levels, for 25 readings a second: `{levels: {"<app id>": 0..1, "<browser>:<tab id>": 0..1 or null}}`. `null`: it plays, but nobody knows how loud |
+| `POST /api/browser/sync` | For the browser extensions: `{browser, protocol: 3, rev, open, tabs, levels: {id: [peak, mean square]}}`, `open` and `tabs` only if they changed. Answers `{commands, duck, resend, watched, next}` |
+| `GET /api/browser/tabs` · `/api/browser/icon` | Tabs of all connected browsers, and the icon of one |
+| `GET /api/setup` | State for the setup guide (`{device, microphone, selected, status}`) |
+| `GET /api/spectrum` · `/api/spectrum/in` | Spectra: output `{in,outMono,outL,outR}`, input `{in,proc}` |
+| `GET /api/meters` · `/api/meters/in` | Peak meters of `inputs` and `outputs`, and `signals` of the upmix (before their faders) |
+| `GET/POST /api/presets`, `/api/presets/{save,load,delete}` | Named presets (EQ + routing, both sides). `load` with `only: "eq"` sets nothing but the EQ of the output; loading always switches it on |
+| `GET /api/measurements` | `{items: [{name, info}], curves, rooms}`: stored measurements without the recordings, the user's target curves, and the rooms of the assistant |
+| `GET/POST /api/measurements/file?name=` | A whole file (`application/octet-stream`). A name that exists is refused without `&replace=1` |
+| `GET /api/measure` · `POST /api/measure/start` | State of a measurement; start one with `{mic, channel, seconds, levelDb}`. With `then` (a second channel) both sweeps are in one recording, the second one `thenAt` seconds later. `channels: [...]` (places in `outs`) for any number, or `signals: [roles]` through crossover, wires and EQ; `starts` says when each begins |
+| `POST /api/measurements/room` | `{output, room}`: room, placement and earlier tries for the assistant, one per output, in `rooms.json`. Without `room` it is removed |
+| `POST /api/measurements/{info,rename,delete,show,curves}` | Settings of a measurement, its name, the file in the Finder (only on this Mac), target curves |
+| `GET /api/plugins` · `/api/plugins/found` | What is in the two chains, `{playback, recording, searching, …}`, and the list of what is installed |
+| `POST /api/plugins/search` | Look for plugins; with `{again: true}` also at those that did not work |
+| `POST /api/plugins/{use,undo,switch,window,channels}` | `{chain: "playback" or "recording"}` and `id` (empty = none), `on`, `show`, or `first` and `count`. Only plugins from the list, never a path. Status 400 and `error` if one does not work |
+| `GET /api/levels` | Diagnostic signal meters + channel state |

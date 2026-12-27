@@ -1,0 +1,150 @@
+diff --git a/modules/juce_audio_devices/native/juce_CoreAudio_mac.cpp b/modules/juce_audio_devices/native/juce_CoreAudio_mac.cpp
+index 143d626a7..c6fd2fab6 100644
+--- a/modules/juce_audio_devices/native/juce_CoreAudio_mac.cpp
++++ b/modules/juce_audio_devices/native/juce_CoreAudio_mac.cpp
+@@ -239,6 +239,31 @@ template <typename T, typename OnError = IgnoreUnused>
+ }
+ 
+ //==============================================================================
++// VSC patch: CoreAudio delivers property notifications on its own thread, and
++// removing a listener does not wait for a call that is already on its way. So
++// each listener first checks here that its object still exists. The lock is only
++// held for short, non-blocking work.
++template <typename Type>
++struct LiveObjects
++{
++    static void add (Type* t)       { const ScopedLock sl (lock()); objects().addIfNotAlreadyThere (t); }
++    static void remove (Type* t)    { const ScopedLock sl (lock()); objects().removeFirstMatchingValue (t); }
++
++    template <typename Fn>
++    static void withObject (void* t, Fn&& fn)
++    {
++        const ScopedLock sl (lock());
++
++        if (objects().contains (static_cast<Type*> (t)))
++            fn (*static_cast<Type*> (t));
++    }
++
++private:
++    // Never destroyed: a notification can still arrive while the process exits.
++    static CriticalSection& lock()  { static auto* l = new CriticalSection(); return *l; }
++    static Array<Type*>& objects()  { static auto* a = new Array<Type*>();    return *a; }
++};
++
+ struct AsyncRestarter
+ {
+     virtual ~AsyncRestarter() = default;
+@@ -331,11 +356,13 @@ public:
+         pa.mScope = kAudioObjectPropertyScopeWildcard;
+         pa.mElement = kAudioObjectPropertyElementWildcard;
+ 
++        LiveObjects<CoreAudioInternal>::add (this);
+         AudioObjectAddPropertyListener (deviceID, &pa, deviceListenerProc, this);
+     }
+ 
+     ~CoreAudioInternal() override
+     {
++        LiveObjects<CoreAudioInternal>::remove (this);
+         stopTimer();
+         cancelPendingUpdate();
+ 
+@@ -854,7 +881,9 @@ public:
+     // called by callbacks (possibly off the main thread)
+     void deviceRequestedRestart()
+     {
+-        owner.restart();
++        // VSC patch: restart on the message thread. Closing the device here would
++        // race with the message thread opening, starting or deleting it.
++        restartRequested = true;
+         triggerAsyncUpdate();
+     }
+ 
+@@ -1052,6 +1081,7 @@ public:
+     CoreAudioIODevice& owner;
+     int bitDepth = 32;
+     std::atomic<int> xruns = 0;
++    std::atomic<bool> restartRequested { false };
+     Array<double> sampleRates;
+     Array<int> bufferSizes;
+     AudioDeviceID deviceID;
+@@ -1131,6 +1161,9 @@ private:
+ 
+     void handleAsyncUpdate() override
+     {
++        if (restartRequested.exchange (false))
++            owner.restart();
++
+         if (owner.deviceType != nullptr)
+             owner.deviceType->audioDeviceListChanged();
+     }
+@@ -1152,15 +1185,11 @@ private:
+                                         const AudioObjectPropertyAddress* pa,
+                                         void* inClientData)
+     {
+-        auto& intern = *static_cast<CoreAudioInternal*> (inClientData);
+-
+         const auto xruns = std::count_if (pa, pa + numAddresses, [] (const AudioObjectPropertyAddress& x)
+         {
+             return x.mSelector == kAudioDeviceProcessorOverload;
+         });
+ 
+-        intern.xruns += (int) xruns;
+-
+         const auto detailsChanged = std::any_of (pa, pa + numAddresses, [] (const AudioObjectPropertyAddress& x)
+         {
+             constexpr UInt32 selectors[]
+@@ -1187,11 +1216,16 @@ private:
+             return std::find (std::begin (selectors), std::end (selectors), x.mSelector) != std::end (selectors);
+         });
+ 
+-        if (detailsChanged)
+-            intern.deviceDetailsChanged();
++        LiveObjects<CoreAudioInternal>::withObject (inClientData, [&] (CoreAudioInternal& intern)
++        {
++            intern.xruns += (int) xruns;
+ 
+-        if (requestedRestart)
+-            intern.deviceRequestedRestart();
++            if (detailsChanged)
++                intern.deviceDetailsChanged();
++
++            if (requestedRestart)
++                intern.deviceRequestedRestart();
++        });
+ 
+         return noErr;
+     }
+@@ -1443,7 +1477,7 @@ private:
+         });
+ 
+         if (detailsChanged)
+-            static_cast<CoreAudioInternal*> (inClientData)->deviceDetailsChanged();
++            LiveObjects<CoreAudioInternal>::withObject (inClientData, [] (CoreAudioInternal& i) { i.deviceDetailsChanged(); });
+ 
+         return noErr;
+     }
+@@ -2123,6 +2157,7 @@ public:
+         pa.mScope = kAudioObjectPropertyScopeWildcard;
+         pa.mElement = kAudioObjectPropertyElementWildcard;
+ 
++        LiveObjects<CoreAudioIODeviceType>::add (this);
+         AudioObjectAddPropertyListener (kAudioObjectSystemObject, &pa, hardwareListenerProc, this);
+     }
+ 
+@@ -2135,6 +2170,7 @@ public:
+         pa.mScope = kAudioObjectPropertyScopeWildcard;
+         pa.mElement = kAudioObjectPropertyElementWildcard;
+ 
++        LiveObjects<CoreAudioIODeviceType>::remove (this);
+         AudioObjectRemovePropertyListener (kAudioObjectSystemObject, &pa, hardwareListenerProc, this);
+     }
+ 
+@@ -2300,7 +2336,7 @@ private:
+ 
+     static OSStatus hardwareListenerProc (AudioDeviceID, UInt32, const AudioObjectPropertyAddress*, void* clientData)
+     {
+-        static_cast<CoreAudioIODeviceType*> (clientData)->triggerAsyncUpdate();
++        LiveObjects<CoreAudioIODeviceType>::withObject (clientData, [] (CoreAudioIODeviceType& t) { t.triggerAsyncUpdate(); });
+         return noErr;
+     }
+ 

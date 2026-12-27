@@ -1,0 +1,167 @@
+<p align="center">
+  <img src="docs/images/icon.png" width="112" alt="">
+</p>
+<h1 align="center">VSC</h1>
+<p align="center">
+  <b>The sound controls your Mac doesn't have.</b><br>
+  A volume for every app, an equalizer for everything you hear, and loudspeakers that fit your room.
+</p>
+<p align="center">
+  macOS 14.4+ · Free and open source (AGPL v3) · No account, no ads, no tracking
+</p>
+<p align="center">
+  <a href="https://github.com/fxk3ng/VSC/releases/latest"><b>⬇️ Download</b></a> &nbsp;·&nbsp;
+  <a href="docs/MANUAL.md"><b>📖 Manual</b></a> &nbsp;·&nbsp;
+  <a href="https://ko-fi.com/fxk3ng"><b>☕ Support VSC on Ko-fi</b></a>
+</p>
+
+<p align="center">
+  <img src="docs/images/demo.gif" alt="Half a minute with VSC: turning down one app and muting one browser tab, loading a headphone correction, dragging the equalizer, stereo on 7.1 loudspeakers, routing, planning the room, and choosing a target curve for measured loudspeakers">
+</p>
+
+VSC is a virtual sound card. Your Mac plays into the device **VSC 16ch**; the app **VSC Engine** takes that sound, processes
+it and sends it to your real loudspeakers, headphones or audio interface. You control it in its window, in a browser or, if
+you allow it, on a paired phone or tablet.
+
+## What it does
+
+**🎚️ A volume for every app.** With level, mute and play/pause, and with the browser plugin also for every single tab.
+Mark a call as master, and the music gets quieter while it plays.
+
+**🎧 Headphones the way they should sound.** Corrections from [AutoEq](https://github.com/jaakkopasanen/AutoEq), about 8,800
+profiles, and an equalizer to change them by ear.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/apps.png" alt="Volume, level, ducking and mute for each app and browser tab"></td>
+    <td width="50%"><img src="docs/images/eq.png" alt="Equalizer with a headphone correction and the live spectrum"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Every app and every tab on its own</sub></td>
+    <td align="center"><sub>A correction for your headphones, and the EQ to tune it</sub></td>
+  </tr>
+</table>
+
+**🔊 Stereo on all your loudspeakers.** The upmix moves voices to the centre and room sound to the surrounds, for 3 to 7
+loudspeakers and 5+2, with 11 ms of delay. Films in 5.1 and 7.1 play as they are.
+
+**🎛️ Routing.** 16 channels to any outputs, with level, phase and solo. Headphones, stereo and multichannel each keep their
+own device, channels and sound, and one button switches between them.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/loudspeakers.png" alt="A 7.1 setup with the upmix, crossover and the level of each loudspeaker"></td>
+    <td width="50%"><img src="docs/images/routing.png" alt="The signals of the upmix with faders and lines to the outputs"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Upmix and bass management for up to 7.1 or 5.1+2</sub></td>
+    <td align="center"><sub>Every signal goes where you want it</sub></td>
+  </tr>
+</table>
+
+**📐 A good place for loudspeakers and seat.** Draw your room, and VSC proposes where everything goes. After a measurement it
+shows missing bass and strong reflections, and says what to move and how far.
+
+**🎤 Measuring and correcting.** With a microphone, at up to 25 positions: one stage corrects the loudspeaker, another one the
+room. Compare flat, neutral, warm and your own curves, all equally loud. About 1,100 loudspeakers also have ready-made
+corrections from [Spinorama](https://www.spinorama.org).
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/room.png" alt="Setup assistant with an L-shaped room, loudspeakers and seat"></td>
+    <td width="50%"><img src="docs/images/measurement.png" alt="Measured loudspeakers before and after the correction, with the target curve"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Your room, any shape, with a proposal</sub></td>
+    <td align="center"><sub>Measured, corrected, and compared by ear</sub></td>
+  </tr>
+</table>
+
+**🔈 Subwoofers.** Any number, with crossover, level, delay and phase. From a measurement VSC sets them up so that all seats
+sound alike, or so that those at the back wall absorb the bass.
+
+**🎙️ Microphone and plugins.** Equalize a microphone and record the result. Put a VST3 plugin or an Audio Unit into the
+playback and one into the recording.
+
+<sub>The pictures show VSC itself, in its test mode. Apps, tracks, device names, spectrum and room are made up.</sub>
+
+## What you need
+
+| | |
+|---|---|
+| **Mac** | macOS 14.4 or newer. Developed on Apple silicon; the app also contains the Intel version, which nobody has tried yet |
+| **Volume for browser tabs** | the browser plugin that comes with VSC, for Firefox, Chrome, Brave, Edge and other Chromium browsers |
+| **Measuring** | a microphone, best a measurement microphone with its calibration file |
+| **More than two loudspeakers** | an audio interface with enough outputs |
+
+**This is the first public version.** It has been used on one Mac. The multichannel setup, the ways to combine subwoofers and
+the advice of the setup assistant have been tested in calculated rooms only. Reports from real ones help most.
+
+## Install
+
+VSC has no paid Apple certificate, so macOS stops the installer once.
+
+1. Download `VSC-1.0.0.pkg` from the [releases](https://github.com/fxk3ng/VSC/releases) and open it. macOS says it could not check it. Click **Done**, not "Move to Trash".
+2. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to VSC.
+3. Follow the installer. Sound stops for a moment while the sound device is added.
+4. Open **VSC Engine** in your Applications folder and click **Allow** when macOS asks:
+   - **Microphone:** macOS uses this name for any sound input. VSC only listens to its own device until you choose a microphone.
+   - **System audio recording:** for the volume of each app.
+5. The setup guide in the window shows what is left: choose your speakers, then set the output of your Mac to **VSC 16ch**.
+
+To check your download first, run `shasum -a 256 VSC-1.0.0.pkg` in Terminal and compare the result with `SHA256SUMS.txt`.
+
+**You already use BlackHole 16ch?** Click **Customize** in the installer and leave out "Sound device". VSC then uses BlackHole.
+
+**Browser tabs:** click **Install the plugin** in Settings. VSC opens the right page and says what to do there.
+
+- **Chrome, Brave, Edge and other Chromium browsers:** switch on Developer mode and drag the folder in. The plugin stays
+  installed. Leave Developer mode on, or the browser turns it off.
+- **Firefox** keeps only add-ons signed by Mozilla. If this release has none, the add-on works until you quit Firefox.
+
+**No sound, or something missing?** See [If something is wrong](docs/MANUAL.md#if-something-is-wrong).
+
+**Remove:** open **Uninstall VSC** in Applications → Utilities. It asks whether to keep your settings, which are in
+`~/Library/Application Support/VSC`.
+
+## Private by design
+
+- **No account, no tracking, no ads**, and no server of VSC that could know you.
+- **The internet is used only for** the list of headphone profiles when you click **Update list**, the loudspeaker corrections you ask
+  for (both from GitHub), and the small icons of the websites you have open. Plugins are programs of other makers and may go to
+  the internet on their own.
+- **The microphone is never on your loudspeakers** unless you switch that on.
+- **Control from other devices is off** until you switch it on, and needs a pairing link. It is not encrypted, so use it only in a network
+  you trust.
+
+## How it works
+
+The [manual](docs/MANUAL.md) describes every view and how VSC calculates: the upmix with its measured quality, the filters from a
+measurement, the subwoofers and the advice for your room, with the papers behind them.
+[DEVELOPMENT.md](docs/DEVELOPMENT.md) has the signal flow, the API and the tests.
+
+## Build it
+
+You need Xcode, CMake 3.22 and Node 20 or newer.
+
+```sh
+scripts/build_release.sh      # installer, browser plugins, source and checksums, into release/
+ctest --test-dir engine/build # after scripts/build_engine.sh
+```
+
+## Take part
+
+Bug reports, measurements from real rooms and pull requests are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) has the few rules.
+
+VSC has nothing to buy and nothing to unlock. If it is useful to you, you can support its development on
+[Ko-fi](https://ko-fi.com/fxk3ng).
+
+## Licence
+
+Engine, web interface and browser plugins: [GNU AGPL v3 or later](LICENSE). Sound device: GNU GPL v3, a [modified build](driver/README.md)
+of [BlackHole](https://github.com/ExistentialAudio/BlackHole) by Existential Audio, which does not make or support VSC. The
+headphone corrections are part of VSC (AutoEq, MIT). The loudspeaker corrections are not: VSC loads them from Spinorama when you ask
+for them, and they may not be used commercially ([CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)). All
+licences: [licenses.txt](webui/public/licenses.txt). VST is a registered trademark of Steinberg Media Technologies GmbH.
+
+What changed: [CHANGELOG.md](CHANGELOG.md).

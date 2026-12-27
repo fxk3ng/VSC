@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>VSC @VERSION@</title>
+    <welcome file="welcome.html"/>
+    <license file="LICENSE.txt"/>
+    <conclusion file="conclusion.html"/>
+    <options customize="allow" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <domains enable_localSystem="true"/>
+    <volume-check><allowed-os-versions><os-version min="14.4"/></allowed-os-versions></volume-check>
+    <choices-outline><line choice="app"/><line choice="driver"/></choices-outline>
+    <choice id="app" title="VSC Engine" description="The app with equalizer, routing and app volumes, and its uninstaller." enabled="false">
+        <pkg-ref id="com.felix.vsc.pkg.app"/>
+    </choice>
+    <choice id="driver" title="Sound device" description="The virtual sound device &quot;VSC 16ch&quot;, which your Mac plays into. Sound stops for a moment while it is installed. You can leave this out if BlackHole 16ch is installed; VSC uses that instead.">
+        <pkg-ref id="com.felix.vsc.pkg.driver"/>
+    </choice>
+    <pkg-ref id="com.felix.vsc.pkg.app" version="@VERSION@" onConclusion="none">app.pkg</pkg-ref>
+    <pkg-ref id="com.felix.vsc.pkg.driver" version="@VERSION@" onConclusion="none">driver.pkg</pkg-ref>
+</installer-gui-script>

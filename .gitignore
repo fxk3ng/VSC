@@ -1,0 +1,28 @@
+# Build outputs
+driver/build/
+engine/build/
+engine/cmake-build-*/
+webui/dist/
+/release/
+webui/node_modules/
+
+# JUCE / CMake fetched deps land under build/ (above) — not tracked
+
+# Editor / OS
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Signing / local
+*.pem
+
+# TS build cache
+webui/tsconfig.tsbuildinfo
+
+# Local files
+/chrome-extension.crx
+/nextprompt
+/test-results/
+/webui/test-results/
+/graphicEQ.webp

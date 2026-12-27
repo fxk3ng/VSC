@@ -1,0 +1,65 @@
+# Changelog
+
+## 1.0.0
+
+First public release.
+
+### New
+- Installer and uninstaller; the sound device is optional if BlackHole is installed.
+- Setup guide that shows what is still missing.
+- The controls are in the app window; a browser is no longer needed, but still works.
+- New interface: readable plot, one strip per band, level and volume of each app on one scale, usable by keyboard and on a phone.
+- Minus and plus at the top right make the whole interface smaller or larger, from 50 to 200 %. The size is remembered.
+- Corrections for about 1,100 loudspeakers, loaded from Spinorama when you choose one.
+- One place for the sound: the EQ shows the signal chain, what is loaded into each part and whether it is on. Each part is edited by hand there, or loaded from a measurement, the database or your presets.
+- Presets are in a list of their own that marks the one in use, instead of a menu that showed the correction. Loading one changes only the EQ; the routing and the microphone EQ saved with it are loaded if you ask for them.
+- One undo for loudspeaker and room, also for loading and removing a correction or a preset. A correction keeps its name when you change it, marked as changed.
+- The switch of a correction is kept for each output, also after a restart. Before, switching the EQ off for the loudspeakers switched it off for the headphones too.
+- The microphone has a view of its own, instead of a switch that turned EQ and routing into those of the microphone.
+- A note when the loudspeakers of the Mac play with a correction made for something else.
+- Measure your own loudspeakers with a microphone, at up to 25 positions, and get a correction for them. Works for the ones in a Mac, too.
+- Loudspeakers have two filter stages: one for the loudspeaker (flat, neutral, warm or your own curve) and one for the room, which cuts resonances in the bass. Each can be switched, compared and edited on its own, and the room stage stays when you load a preset.
+- A setup assistant for loudspeakers: draw your room (rectangle, L, T, U or cut corner) with all its measures, and it proposes where to put them and your seat, measures there, shows missing bass, strong reflections and differences between left and right, and says what to move and how far. Every try is compared with the ones before.
+- Measuring around the seat is guided: where the microphone goes next, how far from where it is, and whether a position has to be measured again.
+- Measurements are stored as files with a name. Load, rename, copy or import them, also from another Mac, and use different ones for loudspeaker and room.
+- Compare target curves by ear, equally loud, and tune the correction long after the measurement: curve, split between loudspeaker and room, range, boost, positions and window.
+- Headphones and loudspeakers each have their own device and their own channels, such as 3/4 of an interface, under Settings > Output.
+- One button switches between headphones and loudspeakers: output, channels, EQ and correction. It also follows when you choose the output of the other one or unplug something.
+- Upmix from stereo to 3, 4, 5, 7 or 5+2 loudspeakers, with or without a subwoofer: voices move to the centre, room sound to the surround. 11 ms of delay, off by default, with a setup for each output.
+- Routing shows every signal of the upmix with its level and a solo button, also on an output with only two channels, and connects each of them to any outputs.
+- Three modes instead of two: headphones, 2.0 / 2.1 and multichannel, each with its own output, EQ and setup. The upmix, subwoofers and measuring are only there where they have a use.
+- Bass management: a crossover, also one for each loudspeaker, any number of subwoofers with level, delay and phase, and films in 5.1 and 7.1 without the upmix. Up to 16 channels.
+- All loudspeakers and subwoofers are measured in one recording. From that come levels, distances, crossovers, and how several subwoofers work together: the same signal, all seats alike, or absorbing the bass at the back wall.
+- A correction for each loudspeaker, and a common one for all subwoofers.
+- A plugin in the playback and one in the recording, with their own windows: VST3 or Audio Unit, also those by Apple that come with macOS. Its delay is evened out on the other channels, and it is tested in a separate process before it is used.
+- Ducking is set in each row of Apps: master, slave or neither, also for single browser tabs.
+- A button installs the browser plugin.
+- Every browser tab has its own level meter. Meters glide instead of jumping, and no longer miss peaks.
+- Apps lists only what really plays, and keeps it for 10 minutes after the last sound. The rest is one click away.
+- Mute for every app; it brings the previous volume back.
+
+### Safer
+- The microphone is never on the output unless you switch that on. A preset could do it before. The switch turns itself off when you change the output or the microphone, and when VSC quits.
+- Websites can no longer reach the controls. Other devices need a pairing link.
+- Quitting or a crash gives the Mac its own sound output back.
+- Damaged settings files are replaced with the last good copy instead of being lost.
+- VSC asks for microphone access before it opens a sound device.
+
+### Better sound
+- VSC 16ch follows the clock of the output device, so the two no longer drift apart.
+- No clicks when EQ, routing, bypass or presets change.
+- More exact filters for low frequencies at high sample rates.
+- Headphone corrections include their headroom, so boosts do not distort.
+
+### Fixed
+- Crash when a device changed while it was being closed.
+- The saved EQ was cleared at the start in some setups with automatic profiles.
+- Quitting could hang right after access from other devices was switched.
+- Brave, Edge and Chrome no longer mix up their tabs when used at the same time.
+- VSC kept the Mac awake even when nothing was playing.
+- Firefox tabs kept showing the first track of a playing page.
+- **B** and **⌘Z** did nothing right after a click on a switch.
+- A volume typed with a decimal comma was cut off, and an emptied field muted the app.
+
+### Changed
+- Needs macOS 14.4.

@@ -1,0 +1,722 @@
+// Offline DSP tests: no audio device, no engine. Run: ctest --test-dir engine/build
+#include "../Source/BlockClock.h"
+#include "../Source/ClockLock.h"
+#include "../Source/StereoRing.h"
+#include "../Source/EqRack.h"
+#include "../Source/FeedbackGuard.h"
+#include "../Source/MonitorStage.h"
+#include "../Source/OutputPatch.h"
+#include "../Source/Router.h"
+#include "../Source/SignalPatch.h"
+#include "../Source/BassManager.h"
+#include "../Source/SpeakerNoise.h"
+#include "../Source/Upmix.h"
+#include <chrono>
+#include <complex>
+#include <cstdio>
+#include <functional>
+#include <thread>
+
+namespace
+{
+    int failures = 0;
+    void check (bool ok, const char* what, double value)
+    {
+        std::printf ("%s  %-66s %9.3f\n", ok ? "ok  " : "FAIL", what, value);
+        if (! ok) ++failures;
+    }
+
+    constexpr double kPi = 3.14159265358979323846;
+    double db (double x) { return 20.0 * std::log10 (std::max (1e-12, x)); }
+    using Signal = std::function<double (double t)>;
+    Signal sine (double f, double a) { return [=] (double t) { return a * std::sin (2 * kPi * f * t); }; }
+
+    double level (const std::vector<float>& x, size_t from, size_t n, double f, double fs)
+    {
+        std::complex<double> s;
+        for (size_t i = 0; i < n; ++i)
+            s += (0.5 - 0.5 * std::cos (2 * kPi * (double) i / (double) n)) * (double) x[from + i]
+                 * std::polar (1.0, -2 * kPi * f * (double) i / fs);
+        return std::abs (s) * 4.0 / (double) n;
+    }
+    double peakOf (const std::vector<float>& x, size_t from, size_t to)
+    {
+        float m = 0; for (size_t i = from; i < to; ++i) m = std::fmax (m, std::fabs (x[i])); return m;
+    }
+    // Everything above 2 kHz (8th-order high-pass): a click shows up here.
+    std::vector<float> clicks (std::vector<float> x, double fs)
+    {
+        const auto c = vsc::computeCoeffs (vsc::FilterType::HighPass, 2000, 0, 0.707, fs);
+        for (int k = 0; k < 4; ++k) { vsc::BiquadState s; for (auto& v : x) v = s.process (v, c); }
+        return x;
+    }
+    MultiBandEq::BandSetting band (vsc::FilterType t, float f, float g, float q)
+    {
+        MultiBandEq::BandSetting b; b.type = (int) t; b.frequency = f; b.gainDb = g; b.q = q; return b;
+    }
+    const auto Peak = vsc::FilterType::Peaking;
+
+    // Exact response of the analogue-prototype formulas in long double.
+    double expected (const MultiBandEq::BandSetting& b, double f, double fs)
+    {
+        const long double A = std::pow (10.0L, (long double) b.gainDb / 40), w = 2 * (long double) kPi * b.frequency / fs,
+                          al = std::sin (w) / (2 * (long double) b.q), cw = std::cos (w);
+        const std::complex<long double> z = std::polar (1.0L, -2 * (long double) kPi * f / fs);
+        const auto num = (1 + al * A) - 2 * cw * z + (1 - al * A) * z * z;
+        const auto den = (1 + al / A) - 2 * cw * z + (1 - al / A) * z * z;
+        return (double) (20 * std::log10 (std::abs (num / den)));
+    }
+
+    void eqResponse()
+    {
+        for (double fs : { 44100.0, 48000.0, 96000.0, 192000.0 })
+        {
+            double worst = 0;
+            for (auto b : { band (Peak, 20, 6, 10), band (Peak, 1000, -9, 2), band (Peak, 16000, 6, 1) })
+            {
+                MultiBandEq eq; eq.setBands ({ b }); eq.prepare (fs);
+                std::vector<float> h ((size_t) (fs * 6));  h[0] = 1.0f;
+                float* p = h.data();
+                eq.process (&p, 1, (int) h.size());
+                for (double r : { 0.8, 1.0, 1.15 })
+                {
+                    const double f = std::min (b.frequency * r, fs * 0.45);
+                    std::complex<double> s;
+                    for (size_t i = 0; i < h.size(); ++i) s += (double) h[i] * std::polar (1.0, -2 * kPi * f * (double) i / fs);
+                    worst = std::max (worst, std::fabs (db (std::abs (s)) - expected (b, f, fs)));
+                }
+            }
+            char n[80]; std::snprintf (n, sizeof n, "EQ response error at %.0f Hz sample rate (dB)", fs);
+            check (worst < 0.02, n, worst);
+        }
+    }
+
+    double clickLevel (const Signal& sig, std::function<void (EqRack&)> before, std::function<void (EqRack&)> change)
+    {
+        const double fs = 48000; EqRack r; r.setGlobal ({}); before (r); r.prepare (fs);
+        std::vector<float> out;
+        for (int k = 0; k < 200; ++k)
+        {
+            if (k == 100) change (r);
+            std::vector<float> x (480);
+            for (int i = 0; i < 480; ++i) x[(size_t) i] = (float) sig ((k * 480 + i + 120) / fs);
+            float* p = x.data(); r.process (&p, 1, 480);
+            out.insert (out.end(), x.begin(), x.end());
+        }
+        return db (peakOf (clicks (out, fs), 47990, 56000));
+    }
+
+    void eqClicks()
+    {
+        const auto s = sine (100, 0.5);
+        using V = std::vector<MultiBandEq::BandSetting>;
+        auto set = [] (V v) { return [v] (EqRack& r) { r.setGlobal (v); }; };
+        const auto p0 = band (Peak, 100, 0, 1), p12 = band (Peak, 100, 12, 1);
+        auto off = p12; off.enabled = false;
+        auto t = [&] (const char* n, V a, std::function<void (EqRack&)> b) { const double v = clickLevel (s, set (a), b); check (v < -70, n, v); };
+        t ("click: gain 0 -> +12 dB (dBFS above 2 kHz)", { p0 }, set ({ p12 }));
+        t ("click: band +12 dB on -> off", { p12 }, set ({ off }));
+        t ("click: band off -> on", { off }, set ({ p12 }));
+        t ("click: band deleted", { p12 }, set ({}));
+        t ("click: bypass", { p12 }, [] (EqRack& r) { r.setBypass (true); });
+        t ("click: type low shelf -> high-pass", { band (vsc::FilterType::LowShelf, 200, 9, 0.7f) }, set ({ band (vsc::FilterType::HighPass, 200, 0, 0.7f) }));
+        t ("click: frequency 60 -> 400 Hz", { band (Peak, 60, 9, 2) }, set ({ band (Peak, 400, 9, 2) }));
+    }
+
+    void eqStaleState()
+    {
+        const double fs = 48000; auto b = band (Peak, 60, 18, 6); auto off = b; off.enabled = false;
+        MultiBandEq e; e.setBands ({ b }); e.prepare (fs);
+        std::vector<float> x (480); float* p = x.data(); const auto s = sine (60, 0.25);
+        for (int k = 0; k < 100; ++k) { for (int i = 0; i < 480; ++i) x[(size_t) i] = (float) s ((k * 480 + i) / fs); e.process (&p, 1, 480); }
+        e.setBands ({ off });
+        for (int k = 0; k < 100; ++k) { std::fill (x.begin(), x.end(), 0.f); e.process (&p, 1, 480); }
+        e.setBands ({ b });
+        double m = 0; for (int k = 0; k < 20; ++k) { std::fill (x.begin(), x.end(), 0.f); e.process (&p, 1, 480); m = std::max (m, peakOf (x, 0, 480)); }
+        check (m == 0.0, "band re-enabled in silence stays silent (peak)", m);
+    }
+
+    void eqLfoStable()
+    {
+        auto b = band (Peak, 1000, 12, 8); b.lfoOn = true; b.lfoRateHz = 7; b.lfoDepth = 2;
+        MultiBandEq e; e.setBands ({ b }); e.prepare (48000);
+        std::vector<float> x (48000); for (size_t i = 0; i < x.size(); ++i) x[i] = (float) sine (300, 0.2) ((double) i / 48000);
+        float* p = x.data(); e.process (&p, 1, 48000);
+        const double pk = peakOf (x, 0, x.size()); check (pk < 0.9 && pk > 0.15, "LFO sweep stays bounded (peak)", pk);
+    }
+
+    void router()
+    {
+        Router r; Router::Config c; c.wire[0][0] = c.wire[1][0] = c.wire[2][1] = true; c.inGain[1] = 0.5f; c.inPhase[2] = true; c.master = 0.5f;
+        r.setConfig (c); r.prepare (48000);
+        std::vector<float> in (512, 0.2f), o1 (512), o2 (512); const float* i[3] = { in.data(), in.data(), in.data() }; float* o[2] = { o1.data(), o2.data() };
+        r.process (i, 3, o, 2, 512);
+        check (std::fabs (o1[511] - 0.15f) < 1e-5f, "router sums wires with gains", o1[511]);
+        check (std::fabs (o2[511] + 0.1f) < 1e-5f, "router inverts phase", o2[511]);
+        Router::OutputMask block {}; block[0] = true; r.setBlocked (block);
+        for (int k = 0; k < 20; ++k) r.process (i, 3, o, 2, 512);
+        check (peakOf (o1, 0, 512) == 0.0 && std::fabs (o2[511] + 0.1f) < 1e-5f, "blocked output is silent, the other plays on", peakOf (o1, 0, 512));
+        r.setConfig (c); r.process (i, 3, o, 2, 512);
+        check (peakOf (o1, 0, 512) == 0.0, "new wiring does not open a blocked output", peakOf (o1, 0, 512));
+        r.setBlocked ({}); for (int k = 0; k < 20; ++k) r.process (i, 3, o, 2, 512);
+        check (std::fabs (o1[511] - 0.15f) < 1e-5f, "unblocked output plays its wires again", o1[511]);
+
+        auto change = [] (std::function<void (Router::Config&)> f)
+        {
+            Router q; q.prepare (48000); std::vector<float> all;
+            for (int k = 0; k < 200; ++k)
+            {
+                if (k == 100) { auto cc = q.getConfig(); f (cc); q.setConfig (cc); }
+                std::vector<float> x (480), a (480), b (480); for (int n = 0; n < 480; ++n) x[(size_t) n] = (float) sine (100, 0.5) ((k * 480 + n + 120) / 48000.0);
+                const float* pi[2] = { x.data(), x.data() }; float* po[2] = { a.data(), b.data() }; q.process (pi, 2, po, 2, 480); all.insert (all.end(), a.begin(), a.end());
+            }
+            return db (peakOf (clicks (all, 48000), 47990, 56000));
+        };
+        double v = change ([] (Router::Config& cc) { cc.wire[0][0] = false; });  check (v < -55, "click: wire removed", v);
+        v = change ([] (Router::Config& cc) { cc.inPhase[0] = true; });          check (v < -50, "click: phase flipped", v);
+    }
+
+    void monitorStage()
+    {
+        MonitorStage m; m.prepare (48000); std::vector<float> all;
+        for (int k = 0; k < 200; ++k)
+        {
+            if (k == 100) m.mute.store (true);
+            std::vector<float> a (480), b (480); for (int n = 0; n < 480; ++n) a[(size_t) n] = b[(size_t) n] = (float) sine (100, 0.5) ((k * 480 + n + 120) / 48000.0);
+            float* p[2] = { a.data(), b.data() }; m.process (p, 2, 480); all.insert (all.end(), a.begin(), a.end());
+        }
+        const double v = db (peakOf (clicks (all, 48000), 47990, 56000)); check (v < -45, "click: mute", v);
+        check (peakOf (all, 90000, 96000) == 0.0, "mute reaches true silence", peakOf (all, 90000, 96000));
+    }
+
+    void outputPatch()
+    {
+        OutputPatch p; p.prepare (48000);
+        std::vector<std::vector<float>> all (6);
+        // Plays a sine on the bus for `blocks` blocks of 480 on a device with 6 channels.
+        auto play = [&] (int blocks, int deviceChannels = 6)
+        {
+            int bus = 0;
+            for (int k = 0; k < blocks; ++k)
+            {
+                std::vector<std::vector<float>> d (6, std::vector<float> (480));
+                float* out[6]; for (int c = 0; c < 6; ++c) out[c] = d[(size_t) c].data();
+                float* b[8] = {};
+                bus = p.connect (out, deviceChannels, b, 8);
+                for (int c = 0; c < bus; ++c) if (b[c] != nullptr) for (int n = 0; n < 480; ++n) b[c][n] = (float) sine (100, 0.5) (((int) all[0].size() + n + 120) / 48000.0);
+                p.fade (b, bus, 480);
+                for (size_t c = 0; c < 6; ++c) all[c].insert (all[c].end(), d[c].begin(), d[c].end());
+            }
+            return bus;
+        };
+        auto level = [&] (int c, size_t from) { return peakOf (all[(size_t) c], from, all[(size_t) c].size()); };
+        play (20); double sum = 0; for (int c = 0; c < 6; ++c) sum += level (c, 0);
+        check (sum == 0.0, "launch: silent until the channels are known", sum);
+        p.set (3); check (play (20) == 2 && p.busChannels (6) == 2, "a pair is a stereo bus", p.busChannels (6));
+        check (level (2, 14400) > 0.49 && level (3, 14400) > 0.49, "plays on 3/4", level (2, 14400));
+        sum = level (0, 0) + level (1, 0) + level (4, 0) + level (5, 0); check (sum == 0.0, "and on no other channel", sum);
+
+        const size_t change = all[0].size(); p.set (1); play (20);
+        size_t last = 0, first = 0;
+        for (size_t n = change; n < all[0].size(); ++n) { if (all[2][n] != 0.0f || all[3][n] != 0.0f) last = n; if (first == 0 && (all[0][n] != 0.0f || all[1][n] != 0.0f)) first = n; }
+        check (first > last, "3/4 to 1/2: never both, silence between them (ms)", ((double) first - (double) last) / 48.0);
+        check ((double) (first - change) / 48.0 < 60, "3/4 to 1/2: plays again after (ms)", (double) (first - change) / 48.0);
+        for (int c : { 0, 2 }) { const double v = db (peakOf (clicks (all[(size_t) c], 48000), change - 2400, all[0].size() - 2400)); check (v < -45, c ? "click: pair left" : "click: pair entered", v); }
+
+        const size_t back = all[0].size(); p.set (5); play (1); p.set (1); play (20);
+        check (level (4, back) == 0.0 && level (0, back + 4800) > 0.49, "changed its mind: never touches the other pair", level (4, back));
+        p.set (5); play (20); const size_t gone = all[0].size();
+        check (play (5, 4) == 0, "the pair is gone: no bus", 0);
+        sum = 0; for (int c = 0; c < 6; ++c) sum += level (c, gone); check (sum == 0.0, "and silence, not other loudspeakers", sum);
+        p.set (0); play (20); check (play (1) == 6 && p.busChannels (6) == 6, "all channels again", p.busChannels (6));
+        { OutputPatch::Plan l; l.signals = l.upmix = true; l.count = 6; l.channel = { 1, 2, 3, 4, 5, 6 }; p.set (l); play (20); check (play (1, 4) == 4 && play (1) == 6, "upmix: channels the device has lost are left out, the others play", 4); p.set (0); play (20); }
+
+        OutputPatch::Plan u; u.signals = u.upmix = true; u.count = 3; u.channel = { 5, 6, 2 };
+        p.began(); p.set (u); play (3); check (! p.began(), "upmix: not begun while the old one fades out", 0);
+        const size_t up = all[0].size(); play (20);
+        check (p.began() && p.playing().upmix && p.busChannels (6) == 3, "upmix: the channels of the list", p.busChannels (6));
+        check (level (4, up + 4800) > 0.49 && level (5, up + 4800) > 0.49 && level (1, up + 4800) > 0.49, "plays on 5, 6 and 2", level (1, up + 4800));
+        sum = level (0, up + 4800) + level (2, up + 4800) + level (3, up + 4800); check (sum == 0.0, "and on no other channel", sum);
+        check (play (5, 5) == 0, "one of its channels is gone: silence", 0);
+    }
+
+    using Channels = std::vector<std::vector<float>>;
+    // What the signals become on `outs` outputs, wired as said (one bit for each output).
+    Channels patched (const Channels& signals, const std::array<unsigned, 8>& wires, int outs, std::array<float, 8> level = { 1, 1, 1, 1, 1, 1, 1, 1 }, int solo = -1, double fs = 48000,
+                      const std::function<void (SignalPatch&, size_t)>& each = {})
+    {
+        SignalPatch p; p.prepare (fs); auto c = SignalPatch::wire (wires, level, 2, solo); p.set (c); p.start (c.plan);
+        Channels out ((size_t) outs, std::vector<float> (signals[0].size()));
+        for (size_t at = 0; at < signals[0].size(); at += 256)
+        {
+            const float* i[8] = {}; float* o[8] = {};
+            for (size_t k = 0; k < signals.size(); ++k) i[k] = signals[k].data() + at;
+            for (size_t k = 0; k < out.size(); ++k) o[k] = out[k].data() + at;
+            if (each) each (p, at);
+            p.process (i, (int) signals.size(), o, outs, (int) std::min ((size_t) 256, signals[0].size() - at));
+        }
+        return out;
+    }
+    // On two outputs, as the server wires them: the centre on both, no subwoofer.
+    static constexpr std::array<unsigned, 8> kShared { 1, 2, 3, 0, 1, 2, 1, 2 };
+
+    // Everything the upmix makes of l and r, without its own delay.
+    Channels upmixed (const std::vector<float>& l, const std::vector<float>& r, int layout, bool sub, bool fold, const Upmix::Settings& s, double fs = 48000, int block = 256,
+                      const std::function<void (Upmix&, size_t)>& each = {}, const Channels& more = {}, int solo = -1)
+    {
+        auto u = std::make_unique<Upmix>(); auto wanted = s; wanted.bassInFront = ! sub || fold; u->set (wanted); u->prepare (fs); u->start (layout, sub);
+        BassManager b; BassManager::Settings to; to.cut.fill (s.crossover); to.weight[2] = 1.41421356f; b.set (to); b.prepare (fs);
+        const size_t late = (size_t) u->getLatency(), settled = (size_t) fs / 2, n = l.size();      // starts with silence until it has faded in
+        Channels in (2 + more.size(), std::vector<float> (settled + n + late)), out ((size_t) Upmix::shape (layout, sub).count, std::vector<float> (settled + n + late));
+        std::copy (l.begin(), l.end(), in[0].begin() + (long) settled); std::copy (r.begin(), r.end(), in[1].begin() + (long) settled);
+        for (size_t c = 0; c < more.size(); ++c) std::copy (more[c].begin(), more[c].end(), in[c + 2].begin() + (long) settled);
+        for (size_t p = 0; p < in[0].size(); p += (size_t) block)
+        {
+            const float* i[8] = {}; float* o[8] = {};
+            for (size_t c = 0; c < in.size(); ++c) i[c] = in[c].data() + p;
+            for (size_t c = 0; c < out.size(); ++c) o[c] = Upmix::shape (layout, sub).role[c] >= 0 ? out[c].data() + p : nullptr;
+            if (each && p >= settled) each (*u, p - settled);
+            u->process (i, (int) in.size(), o, (int) out.size(), (int) std::min ((size_t) block, in[0].size() - p));
+            if (sub) b.process (o, (int) out.size(), (int) std::min ((size_t) block, in[0].size() - p), ! fold);
+        }
+        for (auto& c : out) c.erase (c.begin(), c.begin() + (long) (settled + late));
+        return fold ? patched (out, kShared, 2, { 1, 1, 1, 1, 1, 1, 1, 1 }, solo, fs) : out;
+    }
+    double power (const std::vector<float>& x, size_t from = 0) { double s = 0; for (size_t i = from; i < x.size(); ++i) s += (double) x[i] * x[i]; return s; }
+    double errorDb (const std::vector<float>& a, const std::vector<float>& b) { double e = 0; for (size_t i = 0; i < a.size(); ++i) e += std::pow ((double) a[i] - b[i], 2); return 0.5 * db (e / std::max (1e-30, power (b))); }
+    // How much of a is in x: the factor by which a would have to be taken off to leave the least.
+    double shareDb (const std::vector<float>& x, const std::vector<float>& a) { double s = 0; for (size_t i = 0; i < a.size(); ++i) s += (double) x[i] * a[i]; return db (std::abs (s) / power (a)); }
+    std::vector<float> mixOf (std::initializer_list<std::pair<const std::vector<float>*, float>> parts)
+    {
+        std::vector<float> o (parts.begin()->first->size()); for (auto& p : parts) for (size_t i = 0; i < o.size(); ++i) o[i] += p.second * (*p.first)[i]; return o;
+    }
+    // Power of x in a band a third of an octave wide around f. Two band-passes in a row.
+    double band (const std::vector<float>& x, double f, double fs = 48000)
+    {
+        const double w = 2 * kPi * f / fs, al = std::sin (w) / (2 * 4.32), a0 = 1 + al; double z[4] = {}, sum = 0;
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            double v = x[i];
+            for (int k : { 0, 2 }) { const double y = al / a0 * v + z[k]; z[k] = 2 * std::cos (w) / a0 * y + z[k + 1]; z[k + 1] = -al / a0 * v - (1 - al) / a0 * y; v = y; }
+            if (i >= 9600) sum += v * v;
+        }
+        return sum;
+    }
+    std::vector<float> noiseOf (unsigned seed, size_t n, float level)
+    {
+        std::vector<float> x (n); for (auto& v : x) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; v = level * (float) (int) seed * 4.66e-10f; } return x;
+    }
+    // A made-up player: notes with overtones that fade, or (glide) a voice that slides.
+    std::vector<float> player (std::initializer_list<double> notes, double secs, double bright, bool glide, double fs)
+    {
+        std::vector<float> x ((size_t) (secs * fs)); const std::vector<double> f (notes); double phase = 0;
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            const double t = (double) i / fs, at = t / 0.42; const size_t k = (size_t) at % f.size(); const double in = at - std::floor (at);
+            const double hz = f[k] * (glide ? 1 + 0.03 * std::sin (2 * kPi * 5.2 * t) + 0.1 * in : 1); phase += 2 * kPi * hz / fs;
+            const double env = glide ? std::pow (std::sin (kPi * in), 0.6) : std::exp (-5 * in) * std::min (1.0, in * 200);
+            double s = 0; for (int h = 1; h * hz < 0.4 * fs && h < 40; ++h) s += std::pow (h, -bright) * std::sin (h * phase + h * h);
+            x[i] = (float) (0.1 * env * s);
+        }
+        return x;
+    }
+
+    void upmixing()
+    {
+        const double fs = 48000; const size_t n = (size_t) (4 * fs);
+        const auto voice = player ({ 220, 247, 196, 262, 233 }, 4, 1.0, true, fs), guitar = player ({ 330, 392, 294, 440 }, 4, 1.2, false, fs), piano = player ({ 262, 349, 311, 523, 415 }, 4, 1.4, false, fs);
+        const auto roomL = noiseOf (11, n, 0.01f), roomR = noiseOf (77, n, 0.01f); const std::vector<float> none (n);
+        const auto L = mixOf ({ { &voice, 1 }, { &guitar, 1 }, { &roomL, 1 } }), R = mixOf ({ { &voice, 1 }, { &piano, 1 }, { &roomR, 1 } });
+        auto dry = [] { Upmix::Settings s; s.surround = 0; return s; };
+
+        // Nothing lost, nothing added.
+        auto y = upmixed (L, R, Upmix::five, false, true, dry()); double e = std::max (errorDb (y[0], L), errorDb (y[1], R)); check (e < -110, "upmix: on two outputs all signals together are the input (dB)", e);
+        for (int layout : { Upmix::five, Upmix::seven, Upmix::height }) for (float much : { 0.6f, 1.0f })
+        {
+            Upmix::Settings s; s.surround = much; s.dry = { true, true }; y = upmixed (L, R, layout, false, true, s); e = std::max (errorDb (y[0], L), errorDb (y[1], R));
+            check (e < -110, "upmix: also with the surround, if it shares their loudspeakers (dB)", e);
+        }
+        y = upmixed (L, R, Upmix::seven, true, true, dry()); e = std::max (errorDb (y[0], L), errorDb (y[1], R)); check (e < -110, "upmix: also with a subwoofer that is not connected (dB)", e);
+        for (int layout : { Upmix::three, Upmix::five, Upmix::seven, Upmix::height })
+        {
+            auto s = dry(); s.centre = layout == Upmix::seven ? 0.5f : 1.0f; y = upmixed (L, R, layout, false, false, s);
+            const auto l = mixOf ({ { &y[0], 1.41421356f }, { &y[2], 1.0f } }), r = mixOf ({ { &y[1], 1.41421356f }, { &y[2], 1.0f } });
+            e = std::max (errorDb (l, L), errorDb (r, R)); check (e < -110, "upmix: the ITU downmix is the input, 3 dB down (dB)", e);
+        }
+        for (double rate : { 44100.0, 96000.0, 192000.0 }) { y = upmixed (L, R, Upmix::five, false, true, dry(), rate); e = errorDb (y[0], L); check (e < -110, "upmix: the same at 44.1, 96 and 192 kHz (dB)", e); }
+        const auto ref = upmixed (L, R, Upmix::seven, true, false, {});
+        for (int block : { 1, 37, 1024 }) { y = upmixed (L, R, Upmix::seven, true, false, {}, fs, block); e = -300; for (size_t c = 0; c < y.size(); ++c) e = std::max (e, errorDb (y[c], ref[c])); check (e < -119, "upmix: the buffer size makes no difference (dB)", e); }
+
+        // The centre.
+        auto full = Upmix::Settings(); full.crossover = 0;
+        y = upmixed (voice, voice, Upmix::five, false, false, full); e = db (std::sqrt ((power (y[0]) + power (y[1]) + power (y[4]) + power (y[5])) / power (y[2]))); check (e < -50, "upmix: mono plays from the centre alone (dB)", e);
+        check (std::fabs (errorDb (y[2], none) - errorDb (voice, none)) < 0.1, "upmix: and as loud as before, 3 dB down", 0.5 * db (power (y[2]) / power (voice)));
+        y = upmixed (guitar, none, Upmix::five, false, false, {}); e = db (std::sqrt ((power (y[1]) + power (y[2]) + power (y[4]) + power (y[5])) / power (y[0]))); check (e < -45, "upmix: only left stays left (dB)", e);
+        y = upmixed (L, R, Upmix::five, false, false, {});
+        e = std::max (shareDb (y[0], voice), shareDb (y[1], voice)); check (e < -18, "upmix: voice that stays in left and right of a mix (dB)", e);
+        e = std::max (shareDb (y[2], guitar), shareDb (y[2], piano)); check (e < -13, "upmix: guitar and piano in the centre (dB)", e);
+        e = std::max (shareDb (y[4], voice), shareDb (y[5], voice)); check (e < -30, "upmix: voice in the surround (dB)", e);
+        y = upmixed (L, R, Upmix::four, false, false, {}); e = shareDb (y[0], voice); check (y.size() == 6 && power (y[2]) <= 0 && std::fabs (e + 3) < 0.7, "upmix: 4.0 leaves the centre in left and right (dB)", e);
+
+        // Gains that flutter are heard as "watery": in steady noise they have to stand still.
+        {
+            const auto c = noiseOf (5, n, 0.05f), l = noiseOf (6, n, 0.05f), r = noiseOf (7, n, 0.05f); const auto sum = mixOf ({ { &c, 2 }, { &l, 1 }, { &r, 1 } });
+            y = upmixed (mixOf ({ { &c, 1 }, { &l, 1 } }), mixOf ({ { &c, 1 }, { &r, 1 } }), Upmix::five, false, false, full);
+            double xy = 0, xx = 0; for (size_t i = 48000; i < n; ++i) { xy += (double) y[2][i] * sum[i]; xx += (double) sum[i] * sum[i]; }
+            auto still = sum; for (auto& v : still) v *= (float) (xy / xx);
+            auto from = [] (const std::vector<float>& v) { return std::vector<float> (v.begin() + 48000, v.end()); }; e = errorDb (from (y[2]), from (still)); check (e < -18, "upmix: the gains do not flutter in steady noise (dB)", e);
+        }
+
+        // The ambience.
+        y = upmixed (roomL, roomR, Upmix::five, false, false, {}); double front = power (y[0], 9600) + power (y[1], 9600) + power (y[2], 9600), back = power (y[4], 9600) + power (y[5], 9600);
+        check (back > 2 * front, "upmix: a diffuse room goes to the surround (dB over front)", 0.5 * db (back / front));
+        e = 0.5 * db (2 * (front + back) / (power (roomL, 9600) + power (roomR, 9600))); check (std::fabs (e) < 1.0, "upmix: and the power stays the same (dB)", e);
+        auto minus = roomL; for (auto& v : minus) v = -v;
+        y = upmixed (roomL, minus, Upmix::seven, false, false, {}); back = 0; for (size_t c = 4; c < 8; ++c) back += power (y[c], 9600); front = power (y[0], 9600) + power (y[1], 9600) + power (y[2], 9600);
+        check (std::fabs (0.5 * db (back / front) - 4.77) < 0.3, "upmix: opposite phase: half of it stays in front, the power is 1 : 3 (dB)", 0.5 * db (back / front));
+        double alike = 0; for (size_t a = 4; a < 8; ++a) for (size_t b = a + 1; b < 8; ++b) { double s = 0; for (size_t i = 9600; i < n; ++i) s += (double) y[a][i] * y[b][i]; alike = std::max (alike, std::abs (s) / std::sqrt (power (y[a], 9600) * power (y[b], 9600))); }
+        check (alike < 0.35, "upmix: four surround channels from one signal: worst correlation", alike);
+
+        // What is left of a room beside a voice is in opposite phase. Not so in the surround, and it has no colour.
+        y = upmixed (mixOf ({ { &voice, 1 }, { &roomL, 1 } }), mixOf ({ { &voice, 1 }, { &roomR, 1 } }), Upmix::seven, false, false, {});
+        auto together = [&] (size_t a, size_t b) { double s = 0; for (size_t i = 9600; i < n; ++i) s += (double) y[a][i] * y[b][i]; return s / std::sqrt (power (y[a], 9600) * power (y[b], 9600)); };
+        e = std::max ({ std::abs (together (4, 5)), std::abs (together (6, 7)), std::abs (together (4, 6)) }); check (e < 0.12, "upmix: the surround is not out of phase", e);
+        y = upmixed (roomL, minus, Upmix::seven, false, false, {});
+        double rough = 0; for (size_t c : { 4u, 6u }) for (double f = 400; f < 12000; f *= 1.26) { const double v = 0.5 * db (band (y[c], f) / band (roomL, f)) + 3.01 + 3.01 + 1.25; rough = std::max (rough, std::abs (v)); }
+        check (rough < 0.7, "upmix: the surround has no colour of its own (dB)", rough);
+
+        // Subwoofer: with the loudspeaker it is split from it adds up evenly.
+        double worst = 0;
+        for (double f : { 30.0, 50.0, 70.0, 80.0, 95.0, 130.0, 250.0 })
+        {
+            std::vector<float> x (n); for (size_t i = 0; i < n; ++i) x[i] = (float) sine (f, 0.2) ((double) i / fs);
+            y = upmixed (x, none, Upmix::five, true, false, {}); std::vector<float> all (n); for (auto& c : y) for (size_t i = 0; i < n; ++i) all[i] += c[i];
+            const double v = db (level (all, 96000, 48000, f, fs) / (0.2 * 0.70710678)); if (std::fabs (v) > std::fabs (worst)) worst = v;
+        }
+        check (std::fabs (worst) < 0.15, "upmix: subwoofer and loudspeaker add up evenly (dB)", worst);
+        y = ref; check (0.5 * db (power (clicks (y[3], fs)) / power (y[3])) < -60, "upmix: no treble in the subwoofer (dB)", 0.5 * db (power (clicks (y[3], fs)) / power (y[3])));
+
+        // Switches, sliders, loudspeaker setup.
+        std::vector<float> tone (n); for (size_t i = 0; i < n; ++i) tone[i] = (float) sine (100, 0.4) ((double) i / fs + 0.0025);
+        y = upmixed (tone, tone, Upmix::five, false, false, {}, fs, 256, [] (Upmix& u, size_t at) { if (at / 256 == 300) { Upmix::Settings s; s.centre = 0; s.surround = 0; u.set (s); } });
+        e = -300; for (auto& c : y) e = std::max (e, db (peakOf (clicks (c, fs), 48000, 144000))); check (e < -60, "click: upmix settings", e);
+        std::vector<float> high (n), low (n); for (size_t i = 0; i < n; ++i) { high[i] = (float) sine (300, 0.3) ((double) i / fs); low[i] = -high[i]; }
+        y = upmixed (high, low, Upmix::seven, false, false, {}, fs, 256, [] (Upmix& u, size_t at) { if (at / 256 == 300) { Upmix::Settings s; s.dry = { true, false }; u.set (s); } if (at / 256 == 500) { Upmix::Settings s; s.joined = true; u.set (s); } });
+        e = -300; for (auto& c : y) e = std::max (e, db (peakOf (clicks (c, fs), 48000, 160000))); check (e < -55, "click: wires that bring the surround to the front", e);
+        {
+            auto u = std::make_unique<Upmix>(); u->prepare (fs); u->start (Upmix::five, false); std::vector<float> c;
+            for (int k = 0; k < 200; ++k) { Channels d (6, std::vector<float> (256)); float* o[6]; for (size_t i = 0; i < 6; ++i) o[i] = d[i].data(); const float* i[2] = { tone.data() + k * 256, tone.data() + k * 256 }; if (k == 100) u->skip(); u->process (i, 2, o, 6, 256); c.insert (c.end(), d[2].begin(), d[2].end()); }
+            e = db (peakOf (clicks (c, fs), 0, 24000)); check (e < -55, "click: upmix begins", e);
+        }
+        y = upmixed (L, R, Upmix::five, false, true, {}, fs, 256, {}, {}, 2); check (errorDb (y[0], y[1]) < -119 && shareDb (y[0], voice) > -1.5, "upmix: solo of the centre, on two outputs", shareDb (y[0], voice));
+        y = upmixed (L, R, Upmix::five, true, true, {}, fs, 256, {}, {}, 3); const auto bass = upmixed (L, R, Upmix::five, true, false, {});
+        check (errorDb (y[0], y[1]) < -119 && std::fabs (0.5 * db (power (y[0]) / power (bass[3]))) < 0.1, "upmix: solo of a signal that is not connected is heard on both", 0.5 * db (power (y[0]) / power (bass[3])));
+        y = upmixed (none, none, Upmix::five, false, false, {}, fs, 256, {}, { piano, none, none, guitar }); e = std::max (std::fabs (shareDb (y[2], piano) + 3.01), std::fabs (shareDb (y[5], guitar) + 3.01)); check (e < 0.01, "upmix: further channels of the routing play along, in time", e);
+
+        // What it costs, and that nothing odd in the input stays.
+        for (double rate : { 48000.0, 192000.0 })
+        {
+            auto u = std::make_unique<Upmix>(); u->prepare (rate); u->start (Upmix::seven, true); Channels d (8, std::vector<float> (64)); float* o[8]; for (size_t i = 0; i < 8; ++i) o[i] = d[i].data();
+            double slowest = 0, all = 0; int blocks = 0;
+            for (size_t p = 0; p + 64 <= n; p += 64, ++blocks) { const float* i[2] = { L.data() + p, R.data() + p }; const auto t0 = std::chrono::steady_clock::now(); u->process (i, 2, o, 8, 64); const double t = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count(); all += t; slowest = std::max (slowest, t); }
+            std::printf ("info  upmix load, 7.1 at %3.0f kHz (%% of one core), slowest block (ms) %6.2f %6.3f\n", rate / 1000, 100 * all / (blocks * 64 / rate), 1000 * slowest);
+        }
+        auto bad = L; bad[50000] = 1e9f; y = upmixed (bad, R, Upmix::five, false, false, {}); e = 0; for (auto& c : y) e = std::max (e, peakOf (c, 150000, n)); check (e < 2 && e > 0.01, "upmix: recovers from an absurd sample", e);
+    }
+
+    // The signals of the upmix on the way to the outputs.
+    void signalPatch()
+    {
+        const size_t n = 48000; const std::vector<float> none (n);
+        Channels in; for (unsigned c = 0; c < 6; ++c) in.push_back (noiseOf (100 + 7 * c, n, 0.1f));
+        auto y = patched (in, { 1, 2, 4, 8, 16, 32 }, 8); double e = -300; for (size_t c = 0; c < 6; ++c) e = std::max (e, errorDb (y[c], in[c]));
+        check (e < -119 && power (y[6]) + power (y[7]) <= 0, "signals: each on its own output, unchanged (dB)", e);
+        y = patched (in, { 8, 0, 1 }, 4); check (errorDb (y[3], in[0]) < -119 && errorDb (y[0], in[2]) < -119 && power (y[1]) + power (y[2]) <= 0, "signals: any one on any output, or nowhere", errorDb (y[3], in[0]));
+        y = patched ({ in[0], none, none }, { 7 }, 3); check (std::fabs (0.5 * db ((power (y[0]) + power (y[1]) + power (y[2])) / power (in[0]))) < 0.01, "signals: on three outputs as loud as on one (dB)", 0.5 * db ((power (y[0]) + power (y[1]) + power (y[2])) / power (in[0])));
+        y = patched ({ in[0], in[1], in[2] }, { 1, 1, 1 }, 2); e = errorDb (y[0], mixOf ({ { &in[0], 1 }, { &in[1], 1 }, { &in[2], 1 } })); check (e < -119, "signals: three on one output add up (dB)", e);
+        y = patched (in, { 1, 2, 4 }, 3, { 0.5f, -1, 0, 1, 1, 1, 1, 1 }); check (errorDb (y[0], mixOf ({ { &in[0], 0.5f } })) < -119 && errorDb (y[1], mixOf ({ { &in[1], -1 } })) < -119 && power (y[2]) <= 0, "signals: level, phase and off", 0);
+        check (SignalPatch::wire ({ 1, 2, 4 }, {}, 2, -1).centre == 2 && SignalPatch::wire ({ 1, 2, 3 }, {}, 2, -1).centre == -1 && SignalPatch::wire ({ 1, 2, 4, 4 }, {}, 2, -1).centre == 2, "signals: where the centre plays", 2);
+
+        y = patched (in, { 1, 2, 4, 8, 16, 32 }, 8, { 1, 1, 1, 1, 1, 1, 1, 1 }, 4); double rest = 0; for (size_t c = 0; c < 8; ++c) if (c != 4) rest += power (y[c]); check (rest <= 0 && errorDb (y[4], in[4]) < -119, "signals: solo plays one alone", rest);
+
+        // Several subwoofers on a big interface: each with its own level, sign and delay.
+        {
+            SignalPatch p; p.prepare (48000); auto c = SignalPatch::wire ({ 1, 2, 0, 0xF000 }, { 1, 1, 1, 1 }, -1, -1, false);
+            c.gain[3][13] *= 0.5f; c.gain[3][14] *= -1; c.delayMs[15] = 75; p.set (c); p.start (c.plan);
+            Channels o (16, std::vector<float> (n)); for (size_t at = 0; at + 256 <= n; at += 256) { const float* i[4] = { in[0].data() + at, in[1].data() + at, nullptr, in[3].data() + at }; float* q[16]; for (size_t k = 0; k < 16; ++k) q[k] = o[k].data() + at; p.process (i, 4, q, 16, 256); }
+            std::vector<float> back (n); std::copy (in[3].begin(), in[3].end() - 3600, back.begin() + 3600); for (auto* x : { &back, &in[0] }) std::fill (x->end() - 128, x->end(), 0.0f); for (auto& x : o) std::fill (x.end() - 128, x.end(), 0.0f);
+            auto wanted = [&] (float g) { auto x = mixOf ({ { &in[3], g } }); std::fill (x.end() - 128, x.end(), 0.0f); return x; };
+            e = std::max ({ errorDb (o[0], in[0]), errorDb (o[12], wanted (0.5f)), errorDb (o[13], wanted (0.25f)), errorDb (o[14], wanted (-0.5f)), errorDb (o[15], mixOf ({ { &back, 0.5f } })) });
+            check (e < -119 && power (o[2]) + power (o[11]) <= 0, "signals: four subwoofers on outputs 13 to 16, each with its own trims (dB)", e);
+        }
+
+        // Wires, levels and distances while it plays.
+        std::vector<float> tone (3 * n); for (size_t i = 0; i < tone.size(); ++i) tone[i] = (float) sine (100, 0.4) ((double) i / 48000 + 0.0025);
+        y = patched ({ tone, tone, tone }, { 1, 2, 4 }, 4, { 1, 1, 1, 1, 1, 1, 1, 1 }, -1, 48000, [] (SignalPatch& p, size_t at)
+        {
+            if (at / 256 == 100) p.set (SignalPatch::wire ({ 9, 0, 3 }, { 1, 1, -0.5f, 1, 1, 1, 1, 1 }, 2, -1));
+            if (at / 256 == 300) { auto c = SignalPatch::wire ({ 9, 0, 3 }, { 1, 1, -0.5f, 1, 1, 1, 1, 1 }, 2, -1); c.delayMs[0] = 6; p.set (c); }
+        });
+        e = -300; for (auto& c : y) e = std::max (e, db (peakOf (clicks (c, 48000), 9600, 130000))); check (e < -60, "click: wires, levels and distances", e);
+        std::vector<float> late (n); std::copy (in[0].begin(), in[0].end() - 480, late.begin() + 480);
+        y = patched ({ in[0] }, { 3 }, 2, { 1, 1, 1, 1, 1, 1, 1, 1 }, -1, 48000, [] (SignalPatch& p, size_t at) { if (at == 0) { auto c = SignalPatch::wire ({ 3 }, { 1 }, 2, -1); c.delayMs[1] = 10; p.set (c); } });
+        std::fill (y[1].begin(), y[1].begin() + 4800, 0.0f); std::fill (late.begin(), late.begin() + 4800, 0.0f); check (errorDb (y[1], late) < -119 && errorDb (y[0], in[0]) < -119, "signals: the output of a nearer loudspeaker waits 10 ms (dB)", errorDb (y[1], late));
+
+        // What is made for the next plan must not be heard on the outputs of this one.
+        y = patched ({ in[0] }, { 1 }, 2, { 1, 1, 1, 1, 1, 1, 1, 1 }, -1, 48000, [] (SignalPatch& p, size_t at) { if (at == 0) { auto c = SignalPatch::wire ({ 2 }, { 1 }, 2, -1); c.plan.first = 3; p.set (c); } });
+        check (power (y[1]) <= 0 && errorDb (y[0], mixOf ({ { &in[0], 1.41421356f } })) < -119, "signals: the wires of the next plan wait for it", power (y[1]));
+
+        // The router around the upmix: together the same as without.
+        auto route = [&] (bool apart)
+        {
+            Router r; auto c = r.getConfig(); c.inGain[0] = 0.7f; c.inPhase[1] = true; c.outGain[0] = 0.5f; c.outPhase[0] = true; c.master = 0.8f; c.wire[1][0] = true; r.setConfig (c); r.prepare (48000);
+            Channels o (2, std::vector<float> (n));
+            for (size_t at = 0; at + 256 <= n; at += 256)
+            {
+                if (at == 25600) { c.outPhase[0] = false; c.master = 1; r.setConfig (c); }
+                const float* i[2] = { in[0].data() + at, in[1].data() + at }; float* q[2] = { o[0].data() + at, o[1].data() + at };
+                r.process (i, 2, q, 2, 256, apart); if (apart) r.finish (q, 2, 256);
+            }
+            return o;
+        };
+        auto a = route (false), b = route (true); for (auto* x : { &a, &b }) for (auto& c : *x) std::fill (c.begin(), c.begin() + 9600, 0.0f);      // nothing is heard in the first 25 ms
+        e = std::max (errorDb (a[0], b[0]), errorDb (a[1], b[1])); check (e < -90, "router: in two halves the same as in one (dB)", e);
+    }
+
+    // Crossover, subwoofers and what a film has for them.
+    void bassManager()
+    {
+        const double fs = 48000; const size_t n = 96000; const std::vector<float> none (n);
+        auto run = [&] (Channels x, const BassManager::Settings& set, bool split = true, int block = 256, const std::function<void (BassManager&, size_t)>& each = {})
+        {
+            BassManager b; b.set (set); b.prepare (fs);
+            for (size_t at = 0; at < n; at += (size_t) block) { float* p[8] = {}; for (size_t c = 0; c < x.size(); ++c) p[c] = x[c].data() + at; if (each) each (b, at); b.process (p, (int) x.size(), (int) std::min ((size_t) block, n - at), split); }
+            return x;
+        };
+        auto toneOf = [&] (double f, double a) { std::vector<float> x (n); for (size_t i = 0; i < n; ++i) x[i] = (float) sine (f, a) ((double) i / fs); return x; };
+        auto rms = [&] (const std::vector<float>& x, double f) { return db (level (x, 48000, 48000, f, fs) / 0.2); };
+
+        // Each loudspeaker has its own frequency. Both parts together are as loud as the whole, and have the same phase.
+        BassManager::Settings s; s.cut = { 60, 100, 160 }; double even = 0, apart = 0, slope = -300;
+        for (size_t c = 0; c < 3; ++c) for (double f : { 0.5, 0.8, 1.0, 1.25, 2.0 })
+        {
+            const double hz = f * s.cut[c]; Channels x (4, none); x[c] = toneOf (hz, 0.2); auto y = run (x, s);
+            std::vector<float> all (n), half (n); for (size_t i = 0; i < n; ++i) { all[i] = y[c][i] + y[3][i]; half[i] = y[c][i] - y[3][i]; }
+            even = std::max (even, std::fabs (rms (all, hz)));
+            if (f == 1.0) apart = std::max (apart, std::max (std::fabs (rms (y[c], hz) + 6.02), rms (half, hz) + 60));
+            if (f == 0.5) slope = std::max (slope, rms (y[c], hz));
+        }
+        check (even < 0.05, "bass: loudspeaker and subwoofer add up evenly, at three crossovers (dB)", even);
+        check (apart < 0.1, "bass: 6 dB down at the crossover, in phase (dB)", apart);
+        check (slope < -24, "bass: an octave below, the loudspeaker is down by (dB)", slope);
+
+        Channels x (8, none); x[0] = noiseOf (1, n, 0.1f); x[4] = noiseOf (2, n, 0.1f); BassManager::Settings full; auto y = run (x, full);
+        check (errorDb (y[0], x[0]) < -119 && errorDb (y[4], x[4]) < -119 && power (y[3]) <= 0, "bass: at full range nothing changes", errorDb (y[0], x[0]));
+        full.cut.fill (80); y = run (x, full, false); check (errorDb (y[0], x[0]) < -119 && power (y[3]) > 0.1, "bass: nor without a subwoofer, but its signal is there", power (y[3]));
+        full.weight[4] = 0; auto z = run (x, full); x[4] = none; y = run (x, full); check (errorDb (z[3], y[3]) < -119, "bass: a loudspeaker that is off gives none", 0);
+
+        // The film's own channel for the subwoofer: 10 dB up, up to 120 Hz.
+        BassManager::Settings film; film.lfe = 3.1622777f; double e = 0;
+        for (auto [f, want] : { std::pair (30.0, 10.0), std::pair (120.0, 10.0 - 6.02) }) { x.assign (4, none); x[3] = toneOf (f, 0.2); e = std::max (e, std::fabs (rms (run (x, film)[3], f) - want)); }
+        check (e < 0.1, "bass: what the film has for the subwoofer (dB)", e);
+
+        // While it plays: other frequencies, on and off, and the size of the blocks.
+        x.assign (4, none); x[0] = toneOf (100, 0.4); BassManager::Settings a; a.cut[0] = 60;
+        y = run (x, a, true, 256, [&] (BassManager& b, size_t at) { auto t = a; if (at == 256 * 80) { t.cut[0] = 200; b.set (t); } if (at == 256 * 160) { t.cut[0] = 0; b.set (t); } if (at == 256 * 240) { t.cut[0] = 90; b.set (t); } });
+        e = -300; for (size_t c : { 0u, 3u }) e = std::max (e, db (peakOf (clicks (y[c], fs), 9600, n - 2400))); check (e < -55, "click: crossover moved, off and on", e);
+        x[0] = noiseOf (3, n, 0.1f); y = run (x, a); e = -300; for (int block : { 1, 37, 1024 }) { z = run (x, a, true, block); for (size_t c : { 0u, 3u }) e = std::max (e, errorDb (z[c], y[c])); } check (e < -100, "bass: the same with any block size (dB)", e);
+
+        // The noise that says which loudspeaker is which.
+        {
+            SpeakerNoise q; q.prepare (fs); Channels o (16, toneOf (100, 0.4)); std::array<float, 16> g {}; g[13] = 0.5f;
+            for (size_t at = 0; at + 256 <= n; at += 256) { if (at == 256 * 20) q.play (g, false); float* p[16]; for (size_t c = 0; c < 16; ++c) p[c] = o[c].data() + at; q.process (p, 16, 256); }
+            auto part = [&] (size_t c, double from, double to) { return peakOf (o[c], (size_t) (from * fs), (size_t) (to * fs)); };
+            check (part (13, 0.3, 1.2) > 0.03 && part (0, 0.3, 1.2) < 1e-4 && part (15, 0.3, 1.2) < 1e-4 && part (0, 1.6, 1.9) > 0.39 && part (13, 1.6, 1.9) > 0.39, "bass: noise from one output, silence from the others, then all goes on", part (13, 0.3, 1.2));
+            e = db (peakOf (clicks (o[0], fs), 2400, n - 2400)); check (e < -55, "click: noise begins and ends", e);
+        }
+    }
+
+    struct GuardRun { std::vector<float> out; bool tripped = false; double at = 0; };
+    GuardRun guard (double fs, double secs, const Signal& s, bool armed, int channels = 2, int probe = 0)
+    {
+        FeedbackGuard g; g.prepare (fs); g.setArmed (armed); GuardRun r; const int B = 512;
+        for (int n = 0; n + B <= (int) (fs * secs); n += B)
+        {
+            std::vector<std::vector<float>> x ((size_t) channels, std::vector<float> (B)); std::vector<float*> p;
+            for (auto& c : x) { for (int i = 0; i < B; ++i) c[(size_t) i] = (float) s ((n + i) / fs); p.push_back (c.data()); }
+            g.process (p.data(), channels, B);
+            if (g.isActive() && ! r.tripped) { r.tripped = true; r.at = (n + B) / fs; }
+            r.out.insert (r.out.end(), x[(size_t) probe].begin(), x[(size_t) probe].end());
+        }
+        return r;
+    }
+
+    void feedbackGuard()
+    {
+        for (double f : { 50.0, 100.0, 1000.0 })
+        {
+            const auto r = guard (48000, 2, sine (f, 1.41), false);
+            const double h1 = level (r.out, 48000, 24000, f, 48000); double h = 0;
+            for (int k = 2; k < 16; ++k) h += std::pow (level (r.out, 48000, 24000, k * f, 48000), 2);
+            char n[80]; std::snprintf (n, sizeof n, "limiter THD, %.0f Hz driven +3 dB over full scale (%%)", f);
+            check (100 * std::sqrt (h) / h1 < 0.1, n, 100 * std::sqrt (h) / h1);
+        }
+        const auto six = guard (48000, 1, sine (1000, 2.0), false, 6, 5);
+        check (peakOf (six.out, 0, six.out.size()) <= 0.9662, "limiter holds the ceiling on channel 6 (peak)", peakOf (six.out, 0, six.out.size()));
+        const auto quiet = guard (48000, 1, sine (1000, 0.9), false);
+        check (std::fabs (db (level (quiet.out, 20000, 20000, 1000, 48000) / 0.9)) < 0.001, "transparent below the ceiling (dB)", db (level (quiet.out, 20000, 20000, 1000, 48000) / 0.9));
+
+        for (double fs : { 48000.0, 96000.0, 192000.0 })
+        {
+            // Exponential build-up into clipping, the way a real loop behaves.
+            const Signal howl = [] (double t) { return 0.7 * std::tanh (0.002 * std::exp (std::min (t, 3.0) * 8.0) * std::sin (2 * kPi * 2500 * t)); };
+            const auto h = guard (fs, 3, howl, true); char n[80];
+            std::snprintf (n, sizeof n, "howl trips at %.0f Hz sample rate (s)", fs);          check (h.tripped, n, h.at);
+            std::snprintf (n, sizeof n, "  ...and is cut (dB at 2.5 kHz)");                    const double cut = db (level (h.out, (size_t) (fs * 2.4), (size_t) (fs * 0.4), 2500, fs) / 0.75);
+            check (cut < -15, n, cut);
+            const auto tone = guard (fs, 3, sine (1000, 0.25), true);                         std::snprintf (n, sizeof n, "test tone -12 dBFS passes at %.0f Hz", fs); check (! tone.tripped, n, tone.at);
+        }
+        check (! guard (48000, 3, [] (double t) { return 0.3 * (std::sin (2 * kPi * 880 * t) + 0.1 * std::sin (2 * kPi * 1760 * t)); }, true).tripped, "held flute-like note passes", 0);
+        check (guard (48000, 3, [] (double t) { return 0.65 * std::tanh (5 * std::sin (2 * kPi * 2500 * t)); }, true).tripped, "steady loud clipped howl trips", 1);
+        check (! guard (48000, 3, sine (2500, 0.9), false).tripped, "nothing trips without a microphone in use", 0);
+        unsigned q = 1; check (! guard (48000, 5, [&q] (double) { q = q * 1664525u + 1013904223u; return 0.8 * ((q >> 9) / 8388608.0 - 0.5); }, true).tripped, "noise passes", 0);
+    }
+
+    // Writers on two threads against one reader. Values are only consistent if the
+    // reader never sees a half-written set. Build with -fsanitize=thread for more.
+    void handover()
+    {
+        struct Set { std::array<int, 64> v {}; };
+        TripleBuffer<Set> t; std::mutex m; std::atomic<bool> run { true }; long torn = 0, seen = 0;
+        auto w = [&] (int base) { for (int i = 0; run; ++i) { Set s; s.v.fill (base + i); std::lock_guard<std::mutex> lk (m); t.write (s); } };
+        std::thread a (w, 0), b (w, 1 << 20);
+        // Until enough updates were seen, not for a fixed time: on a busy Mac a thread can wait long for its turn.
+        const auto start = std::chrono::steady_clock::now(); const auto ran = [&] { return std::chrono::steady_clock::now() - start; };
+        while (ran() < std::chrono::milliseconds (500) || (seen <= 100 && ran() < std::chrono::seconds (20))) if (t.pull()) { ++seen; for (int x : t.get().v) if (x != t.get().v[0]) { ++torn; break; } }
+        run = false; a.join(); b.join();
+        check (torn == 0, "settings handover never tears (torn sets)", (double) torn);
+        check (seen > 100, "  ...and hands over (updates seen)", (double) seen);
+
+        MultiBandEq e; Router r; e.prepare (48000); r.prepare (48000); run = true;
+        auto w2 = [&] (float g) { while (run) { e.setBands (std::vector<MultiBandEq::BandSetting> (10, band (Peak, 500, g, 1))); Router::Config c; c.master = g / 10; r.setConfig (c); std::this_thread::sleep_for (std::chrono::microseconds (100)); } };
+        std::thread c (w2, 3.f), d (w2, 6.f); std::vector<float> x (512, .1f), y (512); float* p[1] = { x.data() }; const float* i[1] = { x.data() }; float* o[1] = { y.data() }; bool finite = true;
+        for (int k = 0; k < 3000; ++k) { std::fill (x.begin(), x.end(), .1f); e.process (p, 1, 512); r.process (i, 1, o, 1, 512); for (float v : y) finite &= std::isfinite (v); }
+        run = false; c.join(); d.join(); check (finite, "EQ and router stay finite under concurrent edits", 0);
+    }
+
+    // One app's audio on its way from the tap to the mixer.
+    void appRing()
+    {
+        StereoRing ring; double phase = 0; long fed = 0;
+        std::vector<float> all;
+        auto feed = [&] (int n) { std::vector<float> x ((size_t) n); for (auto& v : x) { v = .5f * (float) std::sin (phase); phase += 2 * kPi * 440 / 48000; } ring.push (x.data(), x.data(), n); fed += n; };
+        auto take = [&] (int n) { std::vector<float> l ((size_t) n), r ((size_t) n); ring.popAdd (l.data(), r.data(), n); all.insert (all.end(), l.begin(), l.end()); };
+        ring.restart();
+        for (int i = 0; i < 200; ++i) { feed (512); take (512); }
+        const auto normal = ring.fill();
+        check (normal <= 1536, "app delay in normal use (samples)", normal);
+        for (int i = 0; i < 20; ++i) feed (512);                    // the consumer stalls for 213 ms
+        const auto grown = ring.fill();
+        for (int i = 0; i < 300; ++i) { feed (512); take (512); }
+        check (grown > 8000 && ring.fill() <= 1536, "app delay shrinks again after a stall (samples)", ring.fill());
+        for (int i = 0; i < 4; ++i) take (512);                     // the app stops: runs empty
+        for (int i = 0; i < 100; ++i) { feed (512); take (512); }   // and starts again
+        const double v = db (peakOf (clicks (all, 48000), 4000, all.size()));
+        check (v < -45, "click: stall, trim, stop and restart", v);
+
+        StereoRing old; std::vector<float> loud (4000, 1.f), quiet (512, 0.f);
+        old.push (loud.data(), loud.data(), 4000); old.restart(); all.clear();
+        for (int i = 0; i < 20; ++i) { old.push (quiet.data(), quiet.data(), 512); std::vector<float> l (512), r (512); old.popAdd (l.data(), r.data(), 512); all.insert (all.end(), l.begin(), l.end()); }
+        check (peakOf (all, 0, all.size()) == 0.0, "old audio is not played after a restart (peak)", peakOf (all, 0, all.size()));
+
+        StereoRing two; std::atomic<bool> run { true }; bool ok = true;
+        std::thread a ([&] { std::vector<float> x (480, .25f); while (run) { two.push (x.data(), x.data(), 480); std::this_thread::sleep_for (std::chrono::microseconds (50)); } });
+        std::thread c ([&] { while (run) { two.restart(); std::this_thread::sleep_for (std::chrono::milliseconds (3)); } });
+        for (int i = 0; i < 4000; ++i) { std::vector<float> l (512), r (512); two.popAdd (l.data(), r.data(), 512); for (float f : l) ok &= f >= 0 && f <= .2501f; std::this_thread::sleep_for (std::chrono::microseconds (50)); }
+        run = false; a.join(); c.join(); check (ok, "app ring is safe while restarted from another thread", 0);
+    }
+
+    // Two clocks that differ, 2 us of measurement noise, a driver that reacts late.
+    void clockLoop()
+    {
+        for (double ppm : { 15.0, -60.0, 200.0 })
+        {
+            ClockLock::Loop loop; double e = 0, applied = 0, next = 0, worst = 0, late = 0; unsigned q = 7;
+            for (int i = 0; i < 1200; ++i)                          // 10 minutes in steps of 0.5 s
+            {
+                e += (ppm * 1e-6 - applied) * 0.5; applied = next;
+                q = q * 1664525u + 1013904223u;
+                next = loop.step (e + 4e-6 * ((q >> 9) / 8388608.0 - 0.5), 0.5);
+                worst = std::max (worst, std::fabs (e)); if (i > 600) late = std::max (late, std::fabs (e));
+            }
+            char n[80]; std::snprintf (n, sizeof n, "clock lock at %+.0f ppm: largest error (us)", ppm); check (worst < 2000e-6, n, worst * 1e6);
+            std::snprintf (n, sizeof n, "clock lock at %+.0f ppm: error after 5 min (us)", ppm); check (late < 10e-6, n, late * 1e6);
+        }
+    }
+
+    void eqTrim()
+    {
+        EqRack r; r.setGlobal ({}); r.prepare (48000); std::vector<float> all;
+        auto run = [&] (int blocks) { for (int b = 0; b < blocks; ++b) { std::vector<float> x (256, .5f); float* p[1] = { x.data() }; r.process (p, 1, 256); all.insert (all.end(), x.begin(), x.end()); } };
+        run (4); r.setTrimDb (-6.0f); run (40); const double v = db (all.back() / .5);
+        check (std::fabs (v + 6.0) < 0.001, "headroom trim (dB)", v);
+        double jump = 0; for (size_t i = 1; i < all.size(); ++i) jump = std::max (jump, (double) std::fabs (all[i] - all[i - 1]));
+        check (jump < 0.002, "headroom trim glides (largest step)", jump);
+        r.setBypass (true); run (40); check (std::fabs (all.back() - .5f) < 1e-6f, "bypass removes the trim", all.back());
+    }
+
+    // Seven seconds of blocks from a device that runs 100 ppm fast, with 20 us of jitter.
+    void blockClock()
+    {
+        auto run = [] (int block, int lostAt)
+        {
+            BlockClock c (48000); unsigned q = 1; double skipped = 0;
+            for (int i = 0; i * block < 7 * 48000; ++i)
+            {
+                if (i == lostAt) skipped = block;
+                q = q * 1664525u + 1013904223u;
+                c.add (i * block, 1e5 + (i * block + skipped) / 48004.8 + 20e-6 * ((double) (q >> 9) / 4194304.0 - 1));
+            }
+            return c;
+        };
+        for (int block : { 64, 512, 4096 })
+        {
+            const auto c = run (block, -1); char n[80];
+            std::snprintf (n, sizeof n, "measured clock, blocks of %d: error (ppm)", block);
+            const double e = (c.rate() / 48004.8 - 1) * 1e6; check (std::fabs (e) < 2 && c.gaps() == 0, n, e);
+        }
+        // Two loudspeakers in one recording: the second one starts 5.8 s later, and which of them arrives first
+        // hangs on the ratio of the two clocks. 0.1 ms between them is what the assistant complains about.
+        double worst = 0; unsigned q = 7;
+        for (int turn = 0; turn < 200; ++turn)
+        {
+            BlockClock in, out;
+            for (int i = 0; i * 512 < 14 * 48000; ++i)
+                for (auto* c : { &in, &out }) { q = q * 1664525u + 1013904223u; c->add (i * 512, 1e5 + i * 512 / (c == &in ? 48004.8 : 47998.1) + 100e-6 * ((double) (q >> 9) / 4194304.0 - 1)); }
+            worst = std::max (worst, std::fabs (in.rate() / out.rate() / (48004.8 / 47998.1) - 1) * 5.8e6);
+        }
+        check (worst < 10, "two devices, blocks off by up to 100 us: error of the arrival (us)", worst);
+        check (run (512, 300).gaps() == 1, "a lost block is noticed", run (512, 300).gaps());
+        check (BlockClock (48000).rate() < 1, "no blocks, no rate", 0);
+    }
+
+    void cpuLoad()
+    {
+        EqRack r; std::vector<MultiBandEq::BandSetting> g, c;
+        for (int i = 0; i < 10; ++i) g.push_back (band (Peak, (float) (40 * std::pow (1.9, i)), 3, 1));
+        for (int i = 0; i < 4; ++i) c.push_back (band (Peak, (float) (100 * std::pow (4, i)), -2, 1));
+        r.setGlobal (g); for (int i = 0; i < 8; ++i) r.setChannel (i, c); r.prepare (48000);
+        std::vector<std::vector<float>> b (8, std::vector<float> (256)); float* p[8]; for (int i = 0; i < 8; ++i) p[i] = b[(size_t) i].data();
+        unsigned q = 1; const auto t0 = std::chrono::steady_clock::now();
+        for (int k = 0; k < 4000; ++k) { for (auto& v : b) for (auto& x : v) { q = q * 1664525u + 1013904223u; x = ((float) (q >> 9) / 8388608.f - .5f) * .2f; } r.process (p, 8, 256); }
+        const double load = 100 * std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count() / (4000 * 256 / 48000.0);
+        std::printf ("info  EQ load, 8 channels, 42 bands (%% of one core)                    %9.3f\n", load);
+    }
+}
+
+int main()
+{
+    eqResponse(); eqClicks(); eqStaleState(); eqLfoStable(); eqTrim(); router(); monitorStage(); outputPatch(); upmixing(); signalPatch(); bassManager(); feedbackGuard(); handover(); appRing(); clockLoop(); blockClock(); cpuLoad();
+    std::printf ("\n%s (%d failed)\n", failures == 0 ? "PASS" : "FAIL", failures);
+    return failures == 0 ? 0 : 1;
+}

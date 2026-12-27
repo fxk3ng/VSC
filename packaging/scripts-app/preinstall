@@ -1,0 +1,10 @@
+#!/bin/bash
+# Ask a running VSC to quit, as the user who is logged in. It gives the Mac its
+# own sound output back while it quits.
+running() { /usr/bin/pgrep -f '/VSC Engine.app/Contents/MacOS/VSC Engine$' > /dev/null; }
+running || exit 0
+user=$(/usr/bin/stat -f %u /dev/console)
+/bin/launchctl asuser "$user" /usr/bin/sudo -u "#$user" /usr/bin/osascript -e 'quit app id "com.felix.vsc.engine"' > /dev/null 2>&1
+for _ in $(/usr/bin/seq 40); do running || exit 0; /bin/sleep 0.25; done
+echo "VSC Engine is still running. Quit it, then install again."
+exit 1
