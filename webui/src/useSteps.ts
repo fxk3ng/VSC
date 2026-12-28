@@ -8,10 +8,11 @@ export function useSteps() {
   const counted = () => setCount(past.current.length)
   return {
     count, canUndo: count > 0,
-    add: (what: string, back: () => void) => {
+    // Whether it belongs to the last step, which is then the one that goes back.
+    add: (what: string, back: () => void): boolean => {
       const at = Date.now(), top = past.current[past.current.length - 1]
-      if (top?.what === what && at - top.at < SAME_MS) { top.at = at; return }
-      past.current = [...past.current.slice(1 - MOST), { what, at, back }]; counted()
+      if (top?.what === what && at - top.at < SAME_MS) { top.at = at; return true }
+      past.current = [...past.current.slice(1 - MOST), { what, at, back }]; counted(); return false
     },
     undo: () => { const s = past.current.pop(); counted(); s?.back() },
     // Without `which`: all of them.

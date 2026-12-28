@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { patched } from '../src/useRouting'
 
 // The loudspeakers in their three modes. The engine is made up here, with the same answers.
 const ROLES = ['L', 'R', 'C', 'Sub', 'Ls', 'Rs', 'Lb', 'Rb', 'Tl', 'Tr']
@@ -26,7 +27,7 @@ async function open(page: Page, o: { outputs?: number; now?: string; state?: obj
       const { speakers, subs, wires, ...b } = route.request().postDataJSON()
       if (path === '/api/speakers/noise') { noises.push(b); return json({}) }
       if (path === '/api/listening') { now = b.mode; return json({ device: 'ifc', preset: '', listening: listening(), eq: { global: [], channels: [], numChannels: 2 } }) }
-      if (path === '/api/routing') { routed.push(route.request().postDataJSON()); Object.assign(routing, routed.at(-1)) }
+      if (path === '/api/routing') { routed.push(patched(routing as any, route.request().postDataJSON())); Object.assign(routing, routed.at(-1)) }      // only what was moved is sent
       if (path !== '/api/speakers') return json({})
       sent.push(route.request().postDataJSON()); if (o.slow) await new Promise((r) => setTimeout(r, o.slow))
       if (b.sub && !many() && outputs < 3) return json({ ...view(), error: 'A subwoofer needs an output with at least three channels.' }, 400)
@@ -257,6 +258,32 @@ test('Routing: a line pulled with the mouse, and all wires reset', async ({ page
   await expect.poll(() => of('C').wires).toEqual([3, 8]); await expect(page.locator('[data-wire]')).toHaveCount(6)
   await page.getByRole('button', { name: 'Reset wires' }).click(); await expect.poll(() => of('C').wires).toEqual([3]); await expect(page.locator('[data-wire]')).toHaveCount(5)
   await page.getByRole('button', { name: 'Undo' }).click(); await expect.poll(() => of('C').wires).toEqual([3, 8])
+})
+
+test('Routing: all wires at once, for the signals and for what goes into them', async ({ page }) => {
+  const e = await open(page, { state: { sub: true, layout: '7' } }), wires = () => Object.fromEntries(e.state().speakers.filter((s: any) => e.state().bus.includes(s.role)).map((s: any) => [s.role, s.wires.join()])), button = (name: string) => page.getByRole('group', { name: 'All wires' }).getByRole('button', { name })
+  const each = { L: '1', R: '2', C: '3', Sub: '4', Ls: '5', Rs: '6', Lb: '7', Rb: '8' }
+  await view_(page, 'Routing'); await expect(button('1:1')).toHaveAttribute('aria-pressed', 'true'); expect(wires()).toEqual(each)
+  await button('All to L/R').click(); await expect.poll(wires).toEqual({ L: '1', R: '2', C: '1,2', Sub: '', Ls: '1', Rs: '2', Lb: '1', Rb: '2' }); expect(e.sent).toHaveLength(1)
+  await button('1:1').click(); await expect.poll(wires).toEqual(each)
+  await undo(page).click(); await expect.poll(() => wires().Ls).toBe('1'); await undo(page).click(); await expect.poll(wires).toEqual(each); await expect.poll(() => e.state().custom).toBe(false)
+
+  await page.getByRole('tab', { name: 'Apps to upmix' }).click(); const into = () => e.routed.at(-1)?.matrix.map((r: boolean[]) => r.map((on, o) => (on ? o + 1 : '')).join('')).join()
+  await button('1:1').click(); await expect.poll(into).toBe('1,2,3,4,5,6'); await button('All to L/R').click(); await expect.poll(into).toBe('1,2,12,,1,2')
+  await undo(page).click(); await expect.poll(into).toBe('1,2,3,4,5,6')
+  await view_(page, 'Loudspeakers'); await page.getByRole('switch', { name: 'Upmix on' }).uncheck(); await view_(page, 'Routing'); await page.getByRole('tab', { name: 'Apps to signals' }).click()
+  await expect(button('1:1')).toBeDisabled(); await expect(button('All to L/R')).toBeDisabled()                                // each channel has its loudspeaker there
+})
+
+test('Routing: only Multichannel has more to bring to left and right', async ({ page }) => {
+  const e = await open(page, { now: 'loudspeakers', outputs: 4, state: { sub: true }, view: 'Routing' }), all = page.getByRole('group', { name: 'All wires' })
+  await expect(page.getByRole('tab', { name: 'Signals to outputs' })).toBeVisible(); await expect(all.getByRole('button')).toHaveText(['1:1']); expect(e.sent).toHaveLength(0)
+  await page.getByRole('tab', { name: 'Apps to signals' }).click(); await expect(all.getByRole('button')).toHaveText(['1:1'])
+})
+
+test('Routing: 1:1 needs an output for each signal', async ({ page }) => {
+  await open(page, { outputs: 2, view: 'Routing' }); const all = page.getByRole('group', { name: 'All wires' })
+  await expect(all.getByRole('button', { name: '1:1' })).toBeDisabled(); await expect(all.getByRole('button', { name: 'All to L/R' })).toHaveAttribute('aria-pressed', 'true')
 })
 
 test('Routing: what goes into the upmix has its own place', async ({ page }) => {

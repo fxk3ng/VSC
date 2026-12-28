@@ -103,6 +103,7 @@ target_sources(VSCEngine PRIVATE
     Source/ControlSpeakers.cpp
     Source/ControlApps.cpp
     Source/ControlMeasure.cpp
+    Source/ControlSync.cpp
     Source/ProcessTapManager.mm    # per-app mixer (CoreAudio process taps, ObjC++)
     Source/MediaControl.mm         # per-app transport (AppleScript / media keys, ObjC++)
     Source/NowPlaying.mm           # track metadata from player apps (AppleScript, ObjC++)

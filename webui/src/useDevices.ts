@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { get, post } from './api'
 import { keep, usePoll } from './usePoll'
+import { Own, useNews } from './sync'
 
 // The devices and what is set for all of the sound: format, monitor, protection and
 // what is allowed to other devices.
@@ -15,7 +16,7 @@ export type Remote = { remote: boolean; ip: string; port: number; urls: string[]
 const NO_AUDIO: Audio = { sampleRate: 0, bufferSize: 0, sampleRates: [], bufferSizes: [] }
 
 // onInput: another microphone is in use, with other channels.
-export function useDevices(watchMic: boolean, report: (x: unknown) => void, onInput: () => void) {
+export function useDevices(watchMic: boolean, report: (x: unknown) => void, onInput: () => void, ownSettings: Own) {
   const [devices, setDevices] = useState<Device[]>([])
   const [output, setOutput] = useState('')
   const [switching, setSwitching] = useState(false)
@@ -32,15 +33,18 @@ export function useDevices(watchMic: boolean, report: (x: unknown) => void, onIn
   // Devices come and go by themselves, and other programs change the sample rate: the
   // page follows the engine. An answer from before a change made here is dropped.
   usePoll<{ devices?: Device[]; current?: string }>('/api/output-devices', 2000, !switching,
-    (d) => { setDevices(keep(d.devices ?? [])); setOutput(d.current ?? '') })
+    (d) => { setDevices(keep(d.devices ?? [])); setOutput(d.current ?? '') }, 'output')
   usePoll<{ devices?: InputDevice[]; current?: string }>('/api/input-devices', 2000, idle,
-    (d) => { setInputDevices(keep(d.devices ?? [])); setInputUid(d.current ?? '') })
-  usePoll<Partial<Audio>>('/api/audio-settings', 2000, !switching, (d) => setAudio(keep({ ...NO_AUDIO, ...d })))
+    (d) => { setInputDevices(keep(d.devices ?? [])); setInputUid(d.current ?? '') }, 'input')
+  usePoll<Partial<Audio>>('/api/audio-settings', 2000, !switching, (d) => setAudio(keep({ ...NO_AUDIO, ...d })), 'output')
   // The engine ends listening to the microphone by itself when a device changes.
-  usePoll<{ on?: boolean; blocked?: boolean[] }>('/api/mic-monitor', 1000, watchMic, (d) => setMic(keep({ on: !!d.on, blocked: d.blocked ?? [] })))
+  usePoll<{ on?: boolean; blocked?: boolean[] }>('/api/mic-monitor', 1000, watchMic, (d) => setMic(keep({ on: !!d.on, blocked: d.blocked ?? [] })), 'input')
   // Quick, so that a howl warning appears promptly.
   const asked = useRef(0)                                             // switching it just now is newer than an answer on its way
   usePoll<Feedback>('/api/feedback', 700, true, (d) => { if (!asked.current) setFeedback(keep(d)) })
+
+  const [ownMonitor] = useState(() => new Own())
+  useNews<Monitor>('monitor', '/api/monitor', ownMonitor, (d) => setMonitor(keep(d)))
 
   const load = () => {
     get('/api/monitor').then(setMonitor).catch(() => {})
@@ -78,7 +82,7 @@ export function useDevices(watchMic: boolean, report: (x: unknown) => void, onIn
   const setMonitorFlag = (patch: Partial<Monitor>) => {
     const was = monitor
     setMonitor((m) => ({ ...m, ...patch }))
-    post<Monitor>('/api/monitor', patch).then(({ error, ...d }) => (error ? report(error) : setMonitor((m) => ({ ...m, ...d }))), (x) => { setMonitor(was); report(x) })
+    ownMonitor.run(post<Monitor>('/api/monitor', patch)).then(({ error, ...d }) => (error ? report(error) : setMonitor((m) => ({ ...m, ...d }))), (x) => { setMonitor(was); report(x) })
   }
   const setFeedbackProtect = (enabled: boolean) => {
     setFeedback((f) => ({ ...f, enabled })); asked.current++
@@ -90,11 +94,11 @@ export function useDevices(watchMic: boolean, report: (x: unknown) => void, onIn
   const setting = (path: string, body: object, shown: Partial<Remote> = {}) => {
     const was = remote
     setRemote((r) => ({ ...r, ...shown }))
-    post<Remote>(`/api/settings/${path}`, body).then(({ error, ...d }) => { if (error) { setRemote(was); report(error) } else setRemote((r) => ({ ...r, ...d })) }, (x) => { setRemote(was); report(x) })
+    ownSettings.run(post<Remote>(`/api/settings/${path}`, body)).then(({ error, ...d }) => { if (error) { setRemote(was); report(error) } else setRemote((r) => ({ ...r, ...d })) }, (x) => { setRemote(was); report(x) })
   }
 
   return {
-    devices, output, setOutput, switching, setSwitching, inputDevices, inputUid, inputSwitching, audio, remote, monitor, feedback, mic, load,
+    devices, output, setOutput, switching, setSwitching, inputDevices, inputUid, inputSwitching, audio, remote, setRemote, monitor, feedback, mic, load,
     selectOutput, selectInput, applyAudio, setMonitorFlag, setFeedbackProtect, setMicMonitor,
     setAutoProfiles: (on: boolean) => setting('autoprofiles', { enabled: on }, { autoProfiles: on }),
     setRemoteAccess: (on: boolean) => setting('remote', { remote: on }, { remote: on }),

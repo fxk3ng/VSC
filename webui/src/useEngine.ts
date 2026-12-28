@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { RoutingConfig } from './RoutingView'
-import { get, Later, post as send } from './api'
+import { get, NOT_PAIRED, post as send, QUICKLY } from './api'
 import { keep, useStable } from './usePoll'
-import { useApps } from './useApps'
-import { useDevices } from './useDevices'
+import { hasMark, Own, placed, useMarks, useNews, whose } from './sync'
+import { useRouting } from './useRouting'
+import { useApps, type Ducking as Rules } from './useApps'
+import { useDevices, type Remote } from './useDevices'
 import { useSteps } from './useSteps'
 import { Band, intToLfoShape, intToType, lfoShapeToInt, typeToInt } from './dsp'
 import { AutoEqFilter, AutoEqModel, EMPTY_CATALOG, loadCatalog, modelLabel, modelToBands, updateCatalog } from './autoeq'
@@ -42,7 +44,7 @@ const inUse = (l: ListeningState) => `${l.now} ${l[l.now]?.channel ?? 0}`
 const NOT_KEPT = { device: '', deviceName: '', label: '' }
 const NOTHING: ListeningState = { now: 'headphones', headphones: NOT_KEPT, loudspeakers: NOT_KEPT, multichannel: NOT_KEPT }
 
-export type RackData = { global?: ServerBand[]; channels?: ServerBand[][]; numChannels?: number; trimDb?: number; on?: boolean; room?: RackData & { on?: boolean; label?: string } }
+export type RackData = { global?: ServerBand[]; channels?: ServerBand[][]; numChannels?: number; trimDb?: number; on?: boolean; place?: string; room?: RackData & { on?: boolean; label?: string } }
 // The output has two stages: 'out' for the headphones or loudspeakers (and taste),
 // 'room' for the room. The microphone has one.
 export type Stage = 'out' | 'room' | 'in'
@@ -57,6 +59,24 @@ export type Tab = 'edit' | 'measured' | 'database' | 'presets'
 type Snapshot = { out: Rack; label: string; room: Rack; roomLabel: string }
 const count = (r: Rack) => r.global.length + r.channels.reduce((n, c) => n + c.length, 0)
 const same = (a: Rack, b: Rack) => JSON.stringify([a.global, a.channels, a.trimDb ?? 0]) === JSON.stringify([b.global, b.channels, b.trimDb ?? 0])
+
+// What the engine answers, compared with what is shown. It counts in 32 bits and has limits
+// (parseBandArray in ControlJson.cpp); neither is a change.
+const near = (a: number, b: number) => Math.abs(a - b) <= 1e-4 * Math.max(1, Math.abs(a)), within = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v)), MOST_BANDS = 16
+const sameBand = (a: Band, b: Band) => a.type === b.type && a.enabled === b.enabled && a.lfoOn === b.lfoOn && a.lfoShape === b.lfoShape && near(within(a.frequency, 20, 20000), b.frequency)
+  && near(within(a.gainDb, -24, 24), b.gainDb) && near(within(a.q, 0.1, 18), b.q) && near(within(a.lfoRateHz, 0.01, 20), b.lfoRateHz) && near(within(a.lfoDepth, 0, 4), b.lfoDepth)
+// The bands `now` in place of `was`. They stay the same ones, so that a point that is held stays in the hand.
+const bandsFrom = (was: Band[], now: Band[]): Band[] => {
+  if (now.length === Math.min(was.length, MOST_BANDS) && now.every((b, i) => sameBand(was[i], b))) return was
+  if (now.length === was.length) return now.map((b, i) => (sameBand(was[i], b) ? was[i] : { ...b, id: was[i].id }))
+  const left = [...was]
+  return now.map((b) => { const i = left.findIndex((x) => sameBand(x, b)); return i < 0 ? b : left.splice(i, 1)[0] })
+}
+const rackLike = (was: Rack, now: Rack): Rack => {
+  const global = bandsFrom(was.global, now.global), channels = now.channels.map((c, i) => bandsFrom(was.channels[i] ?? [], c)), trimDb = near(within(was.trimDb ?? 0, -24, 0), now.trimDb ?? 0) ? was.trimDb : now.trimDb
+  const news = global !== was.global || trimDb !== was.trimDb || channels.some((c, i) => (was.channels[i] ? c !== was.channels[i] : c.length > 0)) || was.channels.slice(channels.length).some((c) => c.length > 0)
+  return news ? { global, channels, trimDb } : was
+}
 
 const stored = (key: string) => { try { return localStorage.getItem(key) } catch { return null } }
 const store = (key: string, v: string) => { try { localStorage.setItem(key, v) } catch { /* asked again next time */ } }
@@ -85,13 +105,16 @@ export function useEngine() {
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [showOut, setShowOut] = useState(tabDefaults(-1))
   const [connected, setConnected] = useState<boolean | null>(null)   // null: not known yet
+  const [unpaired, setUnpaired] = useState(false)
   // What went wrong with something that was just clicked. Without an engine nothing works, and the page says so anyway.
   const [problem, setProblem] = useState(''), reachable = useRef(true)
   reachable.current = connected !== false
   const report = (x: unknown) => { if (reachable.current) setProblem(x instanceof Error ? x.message : String(x)) }
   const [showSettings, setShowSettings] = useState(false)
-  const dev = useDevices(showSettings || view === 'mic', report, () => { loadIn(); setActive(-1) }), { output, setOutput, setSwitching } = dev
-  const apps = useApps(view === 'apps', report)
+  // What of the sound, and of the settings, was changed here and is on its way.
+  const [own] = useState(() => new Own()), [ownSettings] = useState(() => new Own())
+  const dev = useDevices(showSettings || view === 'mic', report, () => { loadIn(); setActive(-1) }, ownSettings), { output, setOutput, setSwitching } = dev
+  const apps = useApps(view === 'apps', report, ownSettings)
   // Live-signal visualization mode. Off by default so the spectrum isn't polled/
   // rendered at ~24 Hz unless the user wants it. Persisted across reloads.
   const [viz, setVizState] = useState<'off' | 'wave' | 'bars'>(() => {
@@ -123,13 +146,10 @@ export function useEngine() {
   const [setupFrom, setSetupFrom] = useState<{ tab: 'edit' | 'measured'; name: string | null }>({ tab: 'edit', name: null })
   const [bypassOut, setBypassOut] = useState(false)   // transient A/B, per side
   const [bypassIn, setBypassIn] = useState(false)
-  const [routingOut, setRoutingOut] = useState<RoutingConfig | null>(null)
-  const [routingIn, setRoutingIn] = useState<RoutingConfig | null>(null)
   const nextId = useRef(1)
   const postTimer = useRef<number | null>(null)
   const pending = useRef<Partial<Record<Stage, Record<string, unknown>>>>({})
-  const eqSent = useRef({ n: 0, busy: 0 })            // so that an answer from before an EQ change is not taken for the news
-  const [later] = useState(() => new Later(40))
+  const flight = useRef<Promise<void>>(Promise.resolve())
   // Undo stack of whole-rack snapshots. A continuous gesture (e.g. dragging a
   // point) collapses into one step: we only checkpoint when a change begins
   // more than COALESCE_MS after the previous one.
@@ -150,31 +170,26 @@ export function useEngine() {
     room: { rack: rackRoom, setRack: setRackRoom, bypass: !room.on },
   }[at]
   const canUndo = side === 'in' ? canUndoIn : canUndoOut
-  const live = useRef({ out: rackOut, label: activePreset, room: rackRoom, roomLabel: room.label, now: listening.now })   // for what comes in later
-  live.current = { out: rackOut, label: activePreset, room: rackRoom, roomLabel: room.label, now: listening.now }
-  const remember = () => {
-    if (side === 'in') { historyIn.current = [...historyIn.current.slice(-119), rackIn]; setCanUndoIn(true) }
-    else { const { now: _, ...s } = live.current; historyOut.current = [...historyOut.current.slice(-119), s]; setCanUndoOut(true) }
-    lastChange.current = 0
+  const live = useRef({ out: rackOut, label: activePreset, room: rackRoom, roomLabel: room.label, now: listening.now, in: rackIn })   // for what comes in later
+  live.current = { out: rackOut, label: activePreset, room: rackRoom, roomLabel: room.label, now: listening.now, in: rackIn }
+  const elsewhere = useRef({ out: 0, in: 0 })            // when another device changed something last
+  const remember = (which: 'out' | 'in' = side) => {
+    if (which === 'in') { historyIn.current = [...historyIn.current.slice(-119), live.current.in]; setCanUndoIn(true) }
+    else { const { now: _, in: __, ...s } = live.current; historyOut.current = [...historyOut.current.slice(-119), s]; setCanUndoOut(true) }
+    lastChange.current = 0; elsewhere.current[which] = 0
   }
-  const routing = side === 'in' ? routingIn : routingOut
-  const setRoutingCur = side === 'in' ? setRoutingIn : setRoutingOut
   const numCh = side === 'in' ? numChannelsIn : numChannels
   useEffect(() => { if (numCh > 0 && active >= numCh) { setActive(-1); setShowOut(tabDefaults(-1)) } }, [numCh])   // that channel is gone
-  const routingUrl = side === 'in' ? '/api/routing/in' : '/api/routing'
 
-  const pushRouting = (c: RoutingConfig) => {
-    setRoutingCur(c)
-    later.put(routingUrl, () => { send(routingUrl, c).then((d) => { if (d.error) report(d.error) }, report) })
-  }
-  // The same as a step for Undo. The output has its own list, together with the loudspeakers (setup.step).
+  // Every change is a step for Undo. The output has its own list, together with the loudspeakers (setup.step).
   const micSteps = useSteps()
+  const routingOut = useRouting('routing', report, (what, back) => setup.step(what, back)), routingIn = useRouting('routingIn', report, micSteps.add)
+  const { state: routing, stepTo: routeTo } = side === 'in' ? routingIn : routingOut
   const stepRouting = (c: RoutingConfig) => {
     if (!routing) return
     const at = (a: { gain: number; phase: boolean }[], b: typeof a) => a.findIndex((x, i) => x !== b[i])
     const what = c.matrix !== routing.matrix ? `wire ${Date.now()}` : c.inputs !== routing.inputs ? `input ${at(c.inputs, routing.inputs)}` : c.outputs !== routing.outputs ? `output ${at(c.outputs, routing.outputs)}` : 'master'
-    ;(side === 'in' ? micSteps.add : setup.step)(what, () => pushRouting(routing))
-    pushRouting(c)
+    routeTo(what, c)
   }
 
   const conv = (arr: ServerBand[] = []): Band[] => arr.map((b) => ({
@@ -184,7 +199,15 @@ export function useEngine() {
     lfoShape: intToLfoShape(b.lfoShape ?? 0),
   }))
   const rackFrom = (d: RackData): Rack => ({ global: conv(d.global), channels: (d.channels ?? []).map(conv), trimDb: d.trimDb ?? 0 })
+  // Says whether this is the EQ of another mode or output than the one shown. Then the steps for Undo are gone.
+  const arrive = (place?: string) => {
+    const moved = !!place && !!whose.place && place !== whose.place
+    if (place) whose.place = place
+    if (moved) { historyOut.current = []; setCanUndoOut(false); lastChange.current = 0; elsewhere.current.out = 0 }
+    return moved
+  }
   const applyOut = (d: RackData) => {
+    arrive(d.place)
     setRackOut(rackFrom(d)); if (d.numChannels) setNumChannels(d.numChannels)
     if (d.on !== undefined) setBypassOut(!d.on)
     historyOut.current = []; setCanUndoOut(false); lastChange.current = 0
@@ -195,6 +218,37 @@ export function useEngine() {
     setRackIn(rackFrom(d)); if (d.numChannels != null) setNumChannelsIn(d.numChannels)
     historyIn.current = []; setCanUndoIn(false); lastChange.current = 0
   }
+  // Another device changed it. One step for Undo, too, however long it was dragged there.
+  const [takenOver, setTakenOver] = useState(0)
+  const fromElsewhere = (which: 'out' | 'in') => {
+    const t = Date.now(), before = elsewhere.current[which]
+    if (t - before > 1000) remember(which)
+    elsewhere.current[which] = t; lastChange.current = 0
+  }
+  type SoundNews = RackData & { bypass?: boolean; preset?: string }
+  useNews<SoundNews>('sound', '/api/eq', own, (d) => {
+    const { out, label, room: was, roomLabel } = live.current, next = rackLike(out, rackFrom(d)), nextRoom = d.room ? rackLike(was, rackFrom(d.room)) : was
+    const name = d.preset ?? '', roomName = d.room?.label ?? roomLabel
+    if (d.place === '') return                                       // the output is just changing. There will be more news
+    const moved = arrive(d.place)
+    if (next !== out || nextRoom !== was || name !== label || roomName !== roomLabel) {
+      if (!moved) fromElsewhere('out')
+      setTakenOver((n) => n + 1)
+      setRackOut(next); setRackRoom(nextRoom); setActivePreset(name)
+    }
+    if (d.numChannels) setNumChannels(d.numChannels)
+    setBypassOut(d.bypass ?? d.on === false)
+    if (d.room) setRoom(keep({ on: d.room.on !== false, label: roomName }))
+  })
+  useNews<SoundNews>('mic', '/api/eq/in', own, (d) => {
+    const next = rackLike(live.current.in, rackFrom(d))
+    if (next !== live.current.in) { fromElsewhere('in'); setRackIn(next) }
+    if (d.numChannels != null) setNumChannelsIn(d.numChannels)
+    setBypassIn(!!d.bypass)
+  })
+  useNews<{ presets?: string[] }>('presets', '/api/presets', own, (d) => setPresets(keep(d.presets ?? [])))
+  useNews<Remote & { ducking?: Rules }>('settings', '/api/settings', ownSettings, (d) => { dev.setRemote(keep<Remote>(d)); if (d.ducking) apps.setDucking(keep(d.ducking)) })
+  useMarks(loaded)
 
   // With a subwoofer or more than two loudspeakers: the signals, and the channels they
   // play on. That can also change in another window, so the heartbeat below looks, too.
@@ -205,16 +259,14 @@ export function useEngine() {
     lastBus.current = s; setBus(b); setOuts(o)
     if (was === null) return
     get('/api/eq').then((d) => { if (d.numChannels) setNumChannels(d.numChannels) }).catch(() => {})
-    loadRoutingOut()
+    routingOut.load()
   }
   const setup = useSpeakerSetup(!phones && view !== 'apps' && view !== 'mic', `${output} ${listening.now}`, takeBus)
 
-  const loadRoutingOut = () => { get<RoutingConfig>('/api/routing').then(setRoutingOut).catch(() => {}) }
-  const loadRoutingIn = () => { get<RoutingConfig>('/api/routing/in').then(setRoutingIn).catch(() => {}) }
   const loadEq = () => get('/api/eq').then((d) => { applyOut(d); setBypassOut(d.bypass ?? d.on === false); return d })
-  const loadIn = () => { get('/api/eq/in').then((d) => { applyIn(d); setBypassIn(!!d.bypass) }).catch(() => {}); loadRoutingIn() }
+  const loadIn = () => { get('/api/eq/in').then((d) => { applyIn(d); setBypassIn(!!d.bypass) }).catch(() => {}); routingIn.load() }
   const loadAll = () => {
-    loadIn(); loadRoutingOut()
+    loadIn(); routingOut.load()
     get('/api/presets').then((d) => setPresets(d.presets ?? [])).catch(() => {})
     dev.load().then((d) => { if (d.ducking) apps.setDucking(d.ducking) }).catch(() => {})
     return loadEq().then((d) => setActivePreset(d.preset ?? ''))
@@ -230,24 +282,29 @@ export function useEngine() {
   // in, say, and auto-profiles swaps the EQ), curve and name both follow. This
   // poll is also the heartbeat behind the connection state, so it needs to see
   // failures.
+  type Profile = { device?: string; preset?: string; listening?: ListeningState; bus?: Bus; outs?: Out[] }
+  const takeProfile = (d: Profile) => {
+    const dev = d.device ?? '', now = d.listening ? inUse(d.listening) : ''
+    if (d.listening) setListening(keep({ ...NOTHING, ...d.listening }))
+    if ((lastProfileDevice.current && dev !== lastProfileDevice.current) || (lastListening.current && now !== lastListening.current)) {
+      loadEq().then((x) => setActivePreset(x.preset ?? d.preset ?? '')).catch(() => {}); routingOut.load()
+      get('/api/output-devices').then((o) => setOutput(o.current ?? '')).catch(() => {})
+    }
+    lastProfileDevice.current = dev
+    lastListening.current = now
+    takeBus(d.bus, d.outs)
+  }
+  useNews<Profile>('output', '/api/output-profile', own, takeProfile)
   useEffect(() => {
     let alive = true, lost = false
-    const pull = () => { const { n } = eqSent.current, busy = eqSent.current.busy > 0 || postTimer.current !== null; return get('/api/output-profile').then((d) => {
+    const pull = () => { const { n } = own; return get<Profile>('/api/output-profile').then((d) => {
       if (!alive) return
       setConnected(true)
       // It was started again, and may have come up with something else.
       if (lost) { lost = false; setProblem(''); setup.reset(); loadAll().catch(() => {}); lib.refresh().catch(() => {}) }
-      const dev = d.device ?? '', now = d.listening ? inUse(d.listening) : ''
-      if (d.listening) setListening(keep({ ...NOTHING, ...d.listening }))
-      if ((lastProfileDevice.current && dev !== lastProfileDevice.current) || (lastListening.current && now !== lastListening.current)) {
-        loadEq().catch(() => {}); loadRoutingOut()
-        get('/api/output-devices').then((o) => setOutput(o.current ?? '')).catch(() => {})
-      }
-      lastProfileDevice.current = dev
-      lastListening.current = now
-      takeBus(d.bus, d.outs)
-      if (!busy && n === eqSent.current.n) setActivePreset(d.preset ?? '')
-    }).catch(() => { if (alive) { lost = true; setConnected(false) } }) }
+      takeProfile(d)
+      if (!hasMark('sound') && n === own.n && own.rests) setActivePreset(d.preset ?? '')
+    }).catch((x) => { if (alive) { lost = true; setConnected(false); setUnpaired((x as Error).message === NOT_PAIRED) } }) }
     pull()
     const h = window.setInterval(pull, 1500)
     return () => { alive = false; window.clearInterval(h) }
@@ -267,9 +324,10 @@ export function useEngine() {
 
   const bands = active < 0 ? rack.global : (rack.channels[active] ?? [])
 
-  // Changes wait 40 ms for more of the same. Both output stages go in one request,
-  // so that no level in between is heard.
-  const flush = () => {
+  // Changes go out every 40 ms while something is dragged, the next ones after the answer to the
+  // last, so that they arrive in order. Both output stages go in one request, so that no level in
+  // between is heard.
+  const flush = (leaving = false) => {
     if (postTimer.current) window.clearTimeout(postTimer.current)
     postTimer.current = null
     const p = pending.current; pending.current = {}
@@ -277,21 +335,23 @@ export function useEngine() {
     if (p.out) jobs.push(['/api/eq', p.room ? { ...p.out, room: p.room } : p.out])
     else if (p.room) jobs.push(['/api/eq/room', p.room])
     if (p.in) jobs.push(['/api/eq/in', p.in])
-    eqSent.current.busy++
-    return Promise.all(jobs.map(([url, body]) => send(url, body)))
-      .then((d) => { setConnected(true); const e = d.find((x) => x.error); if (e) report(e.error) }).catch(() => setConnected(false)).finally(() => { eqSent.current.busy--; eqSent.current.n++ })
+    if (!jobs.length) return flight.current
+    const out = () => Promise.all(jobs.map(([url, body]) => send(url, body, QUICKLY)))
+    return flight.current = own.run((leaving || !own.sending ? out() : flight.current.then(out))
+      .then((d) => { setConnected(true); const e = d.find((x) => x.error); if (e) report(e.error); if (d.some((x) => x.outdated)) loadEq().then((x) => setActivePreset(x.preset ?? '')).catch(() => {}) }).catch(() => setConnected(false)))
   }
-  const flushNow = useStable(() => { if (postTimer.current) flush() })
+  const flushNow = useStable(() => { if (postTimer.current) flush(true) })
+  const tick = useStable(() => { if (own.sending) postTimer.current = window.setTimeout(tick, 10); else flush() })
   useEffect(() => { window.addEventListener('pagehide', flushNow); return () => window.removeEventListener('pagehide', flushNow) }, [])
   // Without `on` the switch of the stage stays as it is.
   const post = (to: Stage, next: Rack, label = '', on?: boolean) => {
     const body = { global: next.global.map(toServer), channels: next.channels.map((c) => c.map(toServer)) }
-    if (to === 'out') { setActivePreset(label); eqSent.current.n++; if (on !== undefined) setBypassOut(!on) }
+    own.touch()
+    if (to === 'out') { setActivePreset(label); if (on !== undefined) setBypassOut(!on) }
     if (to === 'room') setRoom({ on: on ??= room.on, label })
     on ??= pending.current[to]?.on as boolean | undefined
-    pending.current[to] = to === 'in' ? body : { ...body, trimDb: next.trimDb ?? 0, label, ...(on === undefined ? {} : { on }) }
-    if (postTimer.current) window.clearTimeout(postTimer.current)
-    postTimer.current = window.setTimeout(flush, 40)
+    pending.current[to] = to === 'in' ? body : { ...body, ...placed(), trimDb: next.trimDb ?? 0, label, ...(on === undefined ? {} : { on }) }
+    postTimer.current ??= window.setTimeout(tick, 40)
   }
   // A change by hand keeps the name of what was changed.
   const postEdit = (next: Rack) => {
@@ -367,7 +427,7 @@ export function useEngine() {
   const toggleBypass = (on?: boolean, which: Stage = at) => {
     on ??= !bypassed[which]
     setBypass(on, which)
-    send({ in: '/api/eq/in/bypass', out: '/api/eq/bypass', room: '/api/eq/room/bypass' }[which], { on })
+    own.run(send({ in: '/api/eq/in/bypass', out: '/api/eq/bypass', room: '/api/eq/room/bypass' }[which], which === 'in' ? { on } : { on, ...placed() }))
       .then((d) => { if (d.error) report(d.error); else setBypass(!!d.bypass, which) }, (x) => { setBypass(!on, which); report(x) })
   }
   const bypassRef = useRef(() => {}); bypassRef.current = () => {
@@ -393,8 +453,8 @@ export function useEngine() {
   const setView = (v: View) => {
     if ((v === 'mic') !== (view === 'mic')) { setActive(-1); setShowOut(tabDefaults(-1)); setSelectedId(null) }
     showView(v)
-    if (v === 'routing') loadRoutingOut()
-    if (v === 'mic') loadRoutingIn()
+    if (v === 'routing') routingOut.load()
+    if (v === 'mic') routingIn.load()
   }
 
   // Headphones have no room stage. This can also be changed from another window.
@@ -406,8 +466,8 @@ export function useEngine() {
   // The name it got, or null. Some characters cannot be in a file name.
   const savePreset = async (typed: string): Promise<string | null> => {
     const name = typed.replace(/["#@,;:<>*^|?\\/]/g, '').trim(); if (!name) return null
-    if (postTimer.current) await flush()
-    const d = await send('/api/presets/save', { name }).catch(() => null)
+    await flush()
+    const d = await own.run(send('/api/presets/save', { name })).catch(() => null)
     if (!d || d.error) return null
     setPresets(d.presets ?? [])
     if (!TAIL.test(activePreset)) post('out', rackOut, name)       // a measured one keeps the link to its measurement
@@ -422,15 +482,15 @@ export function useEngine() {
   // plays. Returns the EQ that is in use then, or null if it did not work.
   const listen = async (mode: Listening, to: { device?: string; channel?: number; recall?: boolean } = {}): Promise<Rack | null> => {
     settle.current?.()
-    if (postTimer.current) await flush()                            // belongs to what is in use now
+    await flush()                                                   // belongs to what is in use now
     setProblem(''); setSwitching(true)
     try {
-      const d = await send('/api/listening', { mode, ...to })
+      const d = await own.run(send('/api/listening', { mode, ...to }))
       if (d.listening) { setListening({ ...NOTHING, ...d.listening }); lastListening.current = inUse(d.listening) }
       if (d.error) { report(d.error); return null }
       if (d.device !== undefined) { setOutput(d.device); lastProfileDevice.current = d.device }
       setActivePreset(d.preset ?? '')
-      loadRoutingOut()                                              // it may have fewer or more channels now
+      routingOut.load()                                             // it may have fewer or more channels now
       if (!d.eq) return rackOut
       applyOut(d.eq)
       return rackFrom(d.eq)
@@ -492,17 +552,17 @@ export function useEngine() {
   }
 
   const loadPreset = async (name: string) => {
-    if (postTimer.current) await flush()
+    await flush()
     setPresetError('')
     const all = presetAll
-    const d = await send('/api/presets/load', all ? { name } : { name, only: 'eq' }).catch(() => null)
+    const d = await own.run(send('/api/presets/load', all ? { name } : { name, only: 'eq' })).catch(() => null)
     if (!d || d.error) { setPresetError(`“${name}” could not be loaded.`); return }
-    remember(); eqSent.current.n++
+    remember('out')
     const next = rackFrom(d.eq ?? d)
     setRackOut(next); setBypassOut(false); setActivePreset(name)
     setActive(-1); setShowOut(tabDefaults(-1)); setSelectedId(next.global[0]?.id ?? null)
     if (!all) return
-    if (d.routing) setRoutingOut(d.routing)
+    if (d.routing) routingOut.take(d.routing)
     setup.forget(); micSteps.forget()                                // their steps would bring back parts of what was before
     loadIn()
   }
@@ -529,8 +589,8 @@ export function useEngine() {
   return {
     ...dev, ...apps,
     showSetup, setShowSetup, loaded, side, rackOut, rackIn, numChannels, active, setActive, selectedId, setSelectedId: useStable(setSelectedId), showOut, setShowOut,
-    connected, problem, setProblem, showSettings, setShowSettings, viz, setViz, presets, presetError, presetAll, setPresetAll, activePreset, catalog, catalogMissing, hpFilter, setHpFilter, updating, updateMsg, view, setView,
-    rack, bypass, canUndo, routing, numCh, pushRouting, stepRouting, micSteps, bands, undo, patchBand: useStable(patchBand), addBand: useStable(addBand), removeBand: useStable(removeBand),
+    connected, unpaired, problem, setProblem, showSettings, setShowSettings, viz, setViz, presets, presetError, presetAll, setPresetAll, activePreset, catalog, catalogMissing, hpFilter, setHpFilter, updating, updateMsg, view, setView,
+    rack, bypass, canUndo, routing, numCh, routeTo, stepRouting, micSteps, takenOver, bands, undo, patchBand: useStable(patchBand), addBand: useStable(addBand), removeBand: useStable(removeBand),
     plugins, micPart, setMicPart, lib, setupFrom, setSetupFrom, part, setPart, tab, setTab, toUse, settle, bypassed, clearStage, renamed,
     pair, playsOn, at, rackRoom, room, bus, outs, setup, phones,
     toggleBypass, switchSection, savePreset, applyCorrection, swapCorrection, listening, listen, speakers, speakerMsg, speakerBusy, loadSpeakers, applySpeaker, loadPreset, doUpdateCatalog, deletePreset, removeTrim,

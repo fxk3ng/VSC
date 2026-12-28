@@ -142,6 +142,51 @@ def test_requests():
     check(e.quit(), 'quits cleanly')
 
 
+def test_changes():
+    """Several pages at once: each finds out what the others changed, and which part of the settings it is."""
+    e = Engine('changes', files={'presets/Old.json': json.dumps({'global': [BAND], 'channels': []})})
+    def marks(): return json.loads(e.rq('GET', '/api/changes')[1])
+    def differs(what, path, body, *parts):
+        was = marks(); st = e.rq('POST', path, body)[0]; now = marks(); got = {k for k in now if now[k] != was[k]}
+        check(st == 200 and set(parts) == got, f'{what} marks {", ".join(parts) or "nothing"}', (st, got))
+    a = marks(); check(a == marks() and len(a) >= 15, 'the marks stay the same while nothing changes', a)
+    differs('a filter', '/api/eq', {'global': [BAND], 'channels': [], 'label': 'X'}, 'sound', 'output')      # the name of the correction is shown with the output
+    # Changed and back again, between two looks of a page: that is no earlier state, or the page that changed it goes on showing its own.
+    for path, there, back, part in (('/api/monitor', {'mono': True}, {'mono': False}, 'monitor'), ('/api/eq/bypass', {'on': True}, {'on': False}, 'sound'), ('/api/routing', {'master': .5}, {'master': 1}, 'routing'),
+                                    ('/api/routing/in', {'master': .5}, {'master': 1}, 'routingIn'), ('/api/eq/in/bypass', {'on': True}, {'on': False}, 'mic'), ('/api/settings/ducking', {'enabled': True}, {'enabled': False}, 'settings')):
+        was = marks()[part]; e.rq('POST', path, there); e.rq('POST', path, back); check(marks()[part] != was, f'{part}, there and back, has another mark')
+    differs('the room', '/api/eq/room', {'global': [BAND], 'channels': []}, 'sound')
+    differs('a switch', '/api/eq/bypass', {'on': True}, 'sound')
+    differs('the EQ of the microphone', '/api/eq/in', {'global': [BAND], 'channels': []}, 'mic')
+    differs('Dim', '/api/monitor', {'dim': True}, 'monitor')
+    differs('ducking', '/api/settings/ducking', {'enabled': True, 'db': 9, 'triggers': ['a.b']}, 'settings', 'scenes')
+    differs('a scene', '/api/scenes/save', {'name': 'S'}, 'scenes')
+    differs('a stored preset', '/api/presets/save', {'name': 'New'}, 'presets')
+    differs('a curve', '/api/measurements/curves', {'curves': []}, 'measurements')
+    differs('a wire of the microphone', '/api/routing/in', {'matrix': [[True] * 16]}, 'routingIn')
+    r = json.loads(e.rq('GET', '/api/routing')[1])
+    differs('a wire', '/api/routing', {'matrix': [None, [True, True] + [False] * 14]}, 'routing', 'speakers')
+    differs('a fader', '/api/routing', {'inputs': [None, None, {'gain': .5, 'phase': True}]}, 'routing', 'speakers')
+    now = json.loads(e.rq('GET', '/api/routing')[1])
+    check(now['inputs'][2] == {'gain': .5, 'phase': True} and now['matrix'][1][:2] == [True, True] and now['matrix'][0] == r['matrix'][0] and now['inputs'][:2] == r['inputs'][:2] and now['outputs'] == r['outputs'] and now['master'] == r['master'],
+          'a part of Routing leaves the rest alone', now['inputs'][:3])
+    # A change that was made for another mode or output, just before a switch.
+    def sound(): d = json.loads(e.rq('GET', '/api/eq')[1]); return d['global'], d['bypass'], d['room']['global'], d['room']['on']
+    place, a, b = json.loads(e.rq('GET', '/api/eq')[1])['place'], sound(), json.loads(e.rq('GET', '/api/routing')[1])
+    late = [e.rq('POST', p, {**body, 'place': 'elsewhere|x'})[0] for p, body in (('/api/eq', {'global': [], 'channels': []}), ('/api/eq/bypass', {'on': not a[1]}), ('/api/eq/room', {'global': [], 'channels': []}), ('/api/eq/room/bypass', {'on': a[3]}), ('/api/routing', {'master': .25}), ('/api/speakers', {'crossover': 120}))]
+    check(late == [200] * 6 and a == sound() and b == json.loads(e.rq('GET', '/api/routing')[1]), 'a change for another output changes nothing', (late, a, sound()))
+    e.rq('POST', '/api/eq', {'global': [BAND, BAND], 'channels': [], 'place': place}); check(place and len(sound()[0]) == 2, 'one for this output does', place)
+    was = marks(); check(e.quit(), 'quits'); e.launch(); check(all(was[k] != v for k, v in marks().items()), 'after a start, all of it is news')
+
+    # Many pages, each with the six connections a browser keeps open.
+    held = []
+    for _ in range(48):
+        c = http.client.HTTPConnection('127.0.0.1', e.port, timeout=5); c.request('GET', '/api/monitor'); c.getresponse().read(); held.append(c)
+    t = time.time(); st = e.rq('GET', '/api/changes')[0]; t = time.time() - t; [c.close() for c in held]
+    check(st == 200 and t < 1, 'eight pages at once do not keep the ninth waiting', round(t, 2))
+    e.quit()
+
+
 def test_pairing():
     e = Engine('pairing')
     s = json.loads(e.rq('GET', '/api/settings')[1])
@@ -156,9 +201,10 @@ def test_pairing():
         if ok >= 5: break
     check(s['remote'] and all('?pair=' in u for u in s['urls']), 'pairing links are shown on the Mac', s['urls'])
     token = s['urls'][0].split('=')[1]
-    st, _, h = e.rq('GET', '/?pair=' + token)
-    check(st == 303 and h.get('Location') == '/' and 'HttpOnly' in h.get('Set-Cookie', '') and token in h['Set-Cookie'],
-          'pairing link sets the cookie', (st, h))
+    st, d, h = e.rq('GET', '/?pair=' + token)
+    # A page, not a redirect: after a click in webmail a redirect counts as coming from there, and the browser keeps the cookie back.
+    check(st == 200 and b"location.replace('/')" in d and token.encode() not in d and 'HttpOnly' in h.get('Set-Cookie', '') and 'SameSite=Strict' in h['Set-Cookie'] and token in h['Set-Cookie'],
+          'pairing link sets the cookie', (st, d, h))
     check('Set-Cookie' not in e.rq('GET', '/?pair=' + '0' * 32)[2], 'a wrong token does not')
     e.rq('POST', '/api/settings/remote', {'newToken': True})
     check('Set-Cookie' not in e.rq('GET', '/?pair=' + token)[2], 'unpairing makes old links invalid')
@@ -946,7 +992,7 @@ def test_plugins():
     check(e.quit() and time.time() - t < 3, 'and quits while a plugin hangs in the search', time.time() - t)
 
 
-TESTS = [test_requests, test_measuring, test_measurements_are_files, test_pairing, test_storage, test_microphone_is_not_heard, test_headphones_and_loudspeakers, test_output_channels, test_multichannel, test_room_stage, test_presets_and_switches, test_plugins, test_ducking_roles, test_tab_levels, test_browser_plugin, test_quit_during_switch, test_quit_after_server_restart, test_many_connections, test_port_taken]
+TESTS = [test_requests, test_measuring, test_measurements_are_files, test_changes, test_pairing, test_storage, test_microphone_is_not_heard, test_headphones_and_loudspeakers, test_output_channels, test_multichannel, test_room_stage, test_presets_and_switches, test_plugins, test_ducking_roles, test_tab_levels, test_browser_plugin, test_quit_during_switch, test_quit_after_server_restart, test_many_connections, test_port_taken]
 
 
 TESTS = [t for t in TESTS if os.environ.get('VSC_TEST_ONLY', '') in t.__name__]             # to look into one of them

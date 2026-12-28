@@ -126,8 +126,14 @@ test('an engine that comes back is read again', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Other', exact: true })).toBeVisible()
 })
 
+test('a device whose pairing has ended is told so, not that the engine is off', async ({ page }) => {
+  await mock(page); await page.goto('/'); await expect(page.locator('.strip')).toHaveCount(1)
+  await page.route('**/api/**', (r) => r.fulfill({ status: 401, body: 'This device is not paired.' }))
+  await expect(page.getByRole('alert')).toContainText('This device is not paired any more.'); await expect(page.getByText('The VSC engine is not running.')).toHaveCount(0)
+})
+
 test('a view that breaks leaves the others alone', async ({ page }) => {
-  await mock(page, { '/api/routing': { numInputs: 2, numOutputs: 2 } })
+  await mock(page, { '/api/routing': { master: 1, inputs: [], outputs: [], matrix: [], numInputs: 1e12, numOutputs: 2 } })
   await page.goto('/'); await view(page, 'Routing')
   await expect(page.getByRole('alert')).toContainText('This view has stopped working.')
   await view(page, 'EQ')

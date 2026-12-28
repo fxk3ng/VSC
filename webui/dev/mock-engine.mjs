@@ -18,6 +18,7 @@ let eqIn = { global: [band(4, 80, 0, 0.7), band(0, 250, -3, 1.2), band(0, 4200, 
 const SPK = process.env.SPEAKERS ?? 'spk'   // 'BuiltInSpeakerDevice': those of the Mac
 const strips = (n) => Array.from({ length: n }, () => ({ gain: 1, phase: false }))
 const matrix = (n, m, on) => Array.from({ length: n }, (_, i) => Array.from({ length: m }, (_, o) => on(i, o)))
+const merged = (c, p) => ({ ...c, master: p.master ?? c.master, ...Object.fromEntries(['inputs', 'outputs', 'matrix'].map((k) => [k, c[k].map((x, i) => p[k]?.[i] ?? x)])) })      // only what was moved is sent
 let routing = { master: 1, inputs: strips(16), outputs: strips(2), matrix: matrix(16, 2, (i, o) => i === o), numInputs: 16, numOutputs: 2 }
 routing.inputs[2].gain = 0.5
 let routingIn = { master: 1, inputs: strips(1), outputs: strips(16), matrix: matrix(1, 16, (i, o) => o < 2), numInputs: 1, numOutputs: 16 }
@@ -88,7 +89,7 @@ const POST = {
   },
   '/api/eq': (b) => (eq = { ...eq, ...b, preset: b.label ?? '', bypass: b.on === undefined ? eq.bypass : !b.on }), '/api/eq/room': (b) => (eq.room = b), '/api/eq/room/bypass': (b) => { eq.room = { ...eq.room, on: !b.on }; return { bypass: b.on } }, '/api/eq/in': (b) => (eqIn = { ...eqIn, ...b }),
   '/api/eq/bypass': (b) => { eq.bypass = b.on; return { bypass: b.on } }, '/api/eq/in/bypass': (b) => { eqIn.bypass = b.on; return { bypass: b.on } },
-  '/api/routing': (b) => (routing = b), '/api/routing/in': (b) => (routingIn = b), '/api/monitor': (b) => (monitor = { ...monitor, ...b }),
+  '/api/routing': (b) => (routing = merged(routing, b)), '/api/routing/in': (b) => (routingIn = merged(routingIn, b)), '/api/monitor': (b) => (monitor = { ...monitor, ...b }),
   '/api/mic-monitor': (b) => { mic.on = b.on; return GET['/api/mic-monitor']() },
   '/api/audio-settings': (b) => (audio = { ...audio, ...b }), '/api/feedback': (b) => (feedback = { ...feedback, ...b }),
   '/api/settings/ducking': (b) => (settings = { ...settings, ducking: b }), '/api/settings/autoprofiles': (b) => (settings = { ...settings, autoProfiles: b.enabled }),

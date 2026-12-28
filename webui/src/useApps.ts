@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
-import { get, Later, post } from './api'
+import { get, Later, post, QUICKLY } from './api'
 import { keep, usePoll } from './usePoll'
+import type { Own as Sent } from './sync'
 
 // The apps and browser tabs that play: volumes, what they play, ducking and scenes.
 
@@ -29,10 +30,10 @@ export const tabKey = (browser: string, id: number) => `${browser}:${id}`
 export const levels = { now: {} as Record<string, number | null>, listeners: new Set<() => void>() }
 
 // While a fader is dragged the page shows its own value; drop it once the engine
-// reports the same.
+// reports the same, or after a while: another device may have moved it since.
 type Own = Record<string, number>
-const settled = (own: Own, reported: (readonly [string, number])[]) => {
-  const done = reported.filter(([id, v]) => id in own && Math.abs(own[id] - v) < 0.01)
+const settled = (own: Own, reported: (readonly [string, number])[], moved: Own, ms: number) => {
+  const done = reported.filter(([id, v]) => id in own && (Math.abs(own[id] - v) < 0.01 || performance.now() - (moved[id] ?? 0) > ms))
   if (!done.length) return own
   const next = { ...own }
   for (const [id] of done) delete next[id]
@@ -40,7 +41,7 @@ const settled = (own: Own, reported: (readonly [string, number])[]) => {
 }
 const FOLDED = 'vsc.tabsCollapsed'
 
-export function useApps(visible: boolean, report: (x: unknown) => void) {
+export function useApps(visible: boolean, report: (x: unknown) => void, own: Sent) {
   const [appMixer, setAppMixer] = useState<Mixer>({ available: false, accessibility: false, apps: [], loaded: false })
   const [tabs, setTabs] = useState<Browser[]>([])
   const [nowPlaying, setNowPlaying] = useState<NowPlaying[]>([])
@@ -50,6 +51,7 @@ export function useApps(visible: boolean, report: (x: unknown) => void) {
   const [activeScene, setActiveScene] = useState('')
   const [sceneName, setSceneName] = useState('')
   const [gainOverrides, setGainOverrides] = useState<Own>({}), [tabVolOverrides, setTabVolOverrides] = useState<Own>({})
+  const moved = useRef<Own>({})                                       // when, by app or tab
   const [later] = useState(() => new Later(60))                       // every fader has its own place in it
   const failed = (d: { error?: string }) => { if (d.error) report(d.error) }
 
@@ -70,23 +72,23 @@ export function useApps(visible: boolean, report: (x: unknown) => void) {
   usePoll<{ available?: boolean; accessibility?: boolean; apps?: (AppEntry & { level: number })[] }>('/api/app-mixer', 500, visible, (d) => {
     const apps = (d.apps ?? []).map(({ level: _, ...a }) => a)
     setAppMixer(keep<Mixer>({ available: !!d.available, accessibility: !!d.accessibility, apps, loaded: true }))
-    setGainOverrides((o) => settled(o, apps.map((a) => [`${a.id}`, a.gain] as const)))
-  })
+    setGainOverrides((o) => settled(o, apps.map((a) => [`${a.id}`, a.gain] as const), moved.current, 1000))
+  }, 'apps')
   // Quicker once there are any.
   usePoll<{ browsers?: Browser[] }>('/api/browser/tabs', tabs.some((b) => b.tabs.length > 0) ? 300 : 1000, visible, (d) => {
     const list = d.browsers ?? []
     setTabs(keep(list))
-    setTabVolOverrides((o) => settled(o, list.flatMap((b) => b.tabs.map((t) => [tabKey(b.browser, t.id), t.volume] as const))))
-  })
+    setTabVolOverrides((o) => settled(o, list.flatMap((b) => b.tabs.map((t) => [tabKey(b.browser, t.id), t.volume] as const)), moved.current, 2500))      // by way of its browser
+  }, 'tabs')
   // Slower: each query costs Apple events.
   usePoll<{ apps?: NowPlaying[] }>('/api/now-playing', 1000, visible, (d) => setNowPlaying(keep(d.apps ?? [])))
   // The mark of the scene in use goes away as soon as a fader moves.
   const takeScenes = (d: { scenes?: string[]; active?: string }) => { if (d.scenes) setScenes(keep(d.scenes)); setActiveScene(d.active ?? '') }
-  usePoll('/api/scenes', 1200, visible, takeScenes)
+  usePoll('/api/scenes', 1200, visible, takeScenes, 'scenes')
 
   const setAppGain = (id: number, gain: number) => {
-    setGainOverrides((o) => ({ ...o, [id]: gain }))
-    later.put(`app ${id}`, () => { post('/api/app-mixer/gain', { id, gain }).then(failed, report) })
+    setGainOverrides((o) => ({ ...o, [id]: gain })); moved.current[id] = performance.now()
+    later.put(`app ${id}`, () => post('/api/app-mixer/gain', { id, gain }, QUICKLY).then(failed, report))
   }
   // Mute keeps the volume in mind and brings it back.
   const beforeMute = useRef<Own>({})
@@ -98,17 +100,16 @@ export function useApps(visible: boolean, report: (x: unknown) => void) {
   // Media keys are dropped silently without this permission, so offer to grant it.
   const requestAccessibility = () => { post('/api/app-mixer/accessibility').catch(report) }
 
-  const tabCommand = (browser: string, tabId: number, cmd: 'playpause' | 'volume' | 'mute' | 'activate', value = 0) => {
-    post('/api/browser/tab-command', { browser, tabId, cmd, value }).catch(report)
-  }
+  const tabCommand = (browser: string, tabId: number, cmd: 'playpause' | 'volume' | 'mute' | 'activate', value = 0) => post('/api/browser/tab-command', { browser, tabId, cmd, value }, QUICKLY).catch(report)
   const setTabVolume = (browser: string, tabId: number, v: number) => {
-    setTabVolOverrides((o) => ({ ...o, [tabKey(browser, tabId)]: v }))
+    setTabVolOverrides((o) => ({ ...o, [tabKey(browser, tabId)]: v })); moved.current[tabKey(browser, tabId)] = performance.now()
     later.put(`tab ${tabKey(browser, tabId)}`, () => tabCommand(browser, tabId, 'volume', v))
   }
 
+  const wanted = useRef<Ducking | null>(null)
   const saveDucking = (next: Ducking) => {
-    setDucking(next)
-    post('/api/settings/ducking', next).then((d) => { if (d.ducking) setDucking(d.ducking); failed(d) }, report)
+    setDucking(next); wanted.current = next; own.touch()
+    later.put('ducking', () => own.run(post('/api/settings/ducking', next)).then((d) => { if (d.ducking && wanted.current === next) setDucking(d.ducking); failed(d) }, report))
   }
   const saveScene = () => {
     const name = sceneName.trim(); if (!name) return

@@ -23,15 +23,20 @@ void ControlServer::addSoundRoutes()
         const std::lock_guard<std::recursive_mutex> lk (stateMtx);
         auto v = soundToVar();
         if (auto* o = v.getDynamicObject()) { o->setProperty ("bypass", engine.getEq().isBypassed());
-                                              o->setProperty ("preset", currentPresetLabel); }
+                                              o->setProperty ("preset", currentPresetLabel);
+                                              o->setProperty ("place", soundPlace()); }
         reply (res, v);
     });
 
-    server->Post ("/api/eq", [this] (const httplib::Request& req, httplib::Response& res)
+    juce::DynamicObject::Ptr late = new juce::DynamicObject();
+    late->setProperty ("outdated", true);
+    const juce::var outdated (late.get());                       // it was for another mode or output
+    server->Post ("/api/eq", [this, outdated] (const httplib::Request& req, httplib::Response& res)
     {
         const std::lock_guard<std::recursive_mutex> lk (stateMtx);
         auto& rack = engine.getEq();
         auto body = parseBody (req);
+        if (isOutdated (body)) return reply (res, outdated);
         if (body.hasProperty ("on")) applySwitched (rack, body); else applyRack (rack, body);
         if (body.hasProperty ("room")) applyRoom (body.getProperty ("room", {}));   // both at once, so no level in between is heard
         if (auto* bo = body.getDynamicObject())
@@ -47,7 +52,7 @@ void ControlServer::addSoundRoutes()
     {
         const std::lock_guard<std::recursive_mutex> lk (stateMtx);
         auto parsed = parseBody (req);
-        if (auto* o = parsed.getDynamicObject(); o != nullptr && o->hasProperty ("on"))
+        if (auto* o = parsed.getDynamicObject(); o != nullptr && o->hasProperty ("on") && ! isOutdated (parsed))
             { engine.getEq().setBypass ((bool) o->getProperty ("on")); persistState(); }
         juce::DynamicObject::Ptr root = new juce::DynamicObject();
         root->setProperty ("bypass", engine.getEq().isBypassed());
@@ -61,11 +66,12 @@ void ControlServer::addSoundRoutes()
         reply (res, roomToVar());
     });
 
-    server->Post ("/api/eq/room", [this] (const httplib::Request& req, httplib::Response& res)
+    server->Post ("/api/eq/room", [this, outdated] (const httplib::Request& req, httplib::Response& res)
     {
         const std::lock_guard<std::recursive_mutex> lk (stateMtx);
         const auto body = parseBody (req);
         if (! body.isObject()) return refuse (res, 400, "expected a rack");
+        if (isOutdated (body)) return reply (res, outdated);
         applyRoom (body);
         persistState();
         reply (res, roomToVar());
@@ -75,7 +81,7 @@ void ControlServer::addSoundRoutes()
     {
         const std::lock_guard<std::recursive_mutex> lk (stateMtx);
         const auto body = parseBody (req);
-        if (body.hasProperty ("on")) { engine.getRoomEq().setBypass ((bool) body.getProperty ("on", false)); persistState(); }
+        if (body.hasProperty ("on") && ! isOutdated (body)) { engine.getRoomEq().setBypass ((bool) body.getProperty ("on", false)); persistState(); }
         juce::DynamicObject::Ptr root = new juce::DynamicObject();
         root->setProperty ("bypass", engine.getRoomEq().isBypassed());
         reply (res, root);
@@ -91,8 +97,7 @@ void ControlServer::addSoundRoutes()
     server->Post ("/api/routing", [this] (const httplib::Request& req, httplib::Response& res)
     {
         const std::lock_guard<std::recursive_mutex> lk (stateMtx);
-        applyRouter (engine.getRouter(), parseBody (req));
-        persistState();
+        if (const auto body = parseBody (req); ! isOutdated (body)) { applyRouter (engine.getRouter(), body); persistState(); }
         reply (res, routerToVar (engine.getRouter(), Router::kMaxIn, engine.getNumRouterOutputs()));
     });
 
@@ -120,6 +125,7 @@ void ControlServer::addSoundRoutes()
         const juce::String name = o != nullptr ? o->getProperty ("name").toString().trim() : juce::String();
         if (name.isEmpty()) return refuse (res, 400, "name required");
         config.savePreset (name, fullStateJson (engine, false));   // EQ + routing (no audio format)
+        ++presetChanges;
         reply (res, presetsList());
     });
 
@@ -152,7 +158,7 @@ void ControlServer::addSoundRoutes()
         const std::lock_guard<std::recursive_mutex> lk (stateMtx);
         auto parsed = parseBody (req);
         auto* o = parsed.getDynamicObject();
-        if (o != nullptr) config.deletePreset (o->getProperty ("name").toString());
+        if (o != nullptr) { config.deletePreset (o->getProperty ("name").toString()); ++presetChanges; }
         reply (res, presetsList());
     });
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { NO_ANSWER, post } from './api'
 import { keep, usePoll } from './usePoll'
+import { placed } from './sync'
 import { useSteps } from './useSteps'
 
 // The loudspeakers at the output, for a subwoofer or more than two of them: where
@@ -16,7 +17,7 @@ export type Wires = Partial<Record<Role, number[]>>
 export const OFF_DB = -60                               // a level from here on down is silence
 export type Layout = '2' | '3' | '4' | '5' | '7' | '5+2'
 export type Setup = { upmix: boolean; layout: Layout; sub: boolean; centre: number; surround: number; even: boolean; evenDb?: number; crossover: number; solo: Role | null
-  outputs: number; shared: boolean; custom: boolean; delayMs: number; speakers: Speaker[]; subs: Sub[]; bus: Bus; outs: Out[] }
+  outputs: number; shared: boolean; custom: boolean; delayMs: number; speakers: Speaker[]; subs: Sub[]; bus: Bus; outs: Out[]; place?: string }
 type Kept = 'layout' | 'sub' | 'centre' | 'surround' | 'even' | 'crossover'
 export type Change = Partial<Pick<Setup, Kept | 'upmix' | 'solo'>> & { speakers?: ({ role: Role } & Partial<Speaker>)[]; subs?: ({ channel: number } & Partial<Sub>)[]; wires?: Wires | null }     // wires null: as it fits the output
 
@@ -37,15 +38,31 @@ const changed = (u: Setup, { speakers: some, subs: few, wires, ...c }: Change): 
 }
 // All wires as they are, with some changed: after that none of them moves by itself.
 export const wiresOf = (u: Setup, c: Wires = {}): Wires => ({ ...Object.fromEntries(rolesOf(u.layout, u.sub).map((r) => [r, u.speakers.find((s) => s.role === r)!.wires])), ...c })
+// What takes `u` back to `was`, for Undo. null: nothing that has a step.
+const KEPT = ['layout', 'sub', 'centre', 'surround', 'even', 'crossover'] as const, OF_ONE = ['level', 'phase', 'distance', 'cut'] as const
+const backTo = (was: Setup, u: Setup): Change | null => {
+  const kept = KEPT.filter((k) => was[k] !== u[k]), speakers = was.speakers.filter((s) => { const x = u.speakers.find((o) => o.role === s.role); return x && OF_ONE.some((k) => s[k] !== x[k]) })
+  const subs = was.subs.filter((s) => { const x = u.subs.find((o) => o.channel === s.channel); return x && JSON.stringify(x) !== JSON.stringify(s) })
+  const wires = !!u.bus?.length && !!was.bus?.length && (was.custom !== u.custom || (was.custom && was.speakers.some((s, i) => s.wires.join() !== u.speakers[i]?.wires.join())))       // without signals of its own, the wires belong to Routing
+  if (!kept.length && !speakers.length && !subs.length && !wires) return null
+  return { ...Object.fromEntries(kept.map((k) => [k, was[k]])), ...(speakers.length && { speakers: speakers.map(({ role, level, phase, distance, cut }) => ({ role, level, phase, distance, cut })) }), ...(subs.length && { subs }), ...(wires && { wires: was.custom ? wiresOf(was) : null }) }
+}
 const ROUTING = 'routing '                              // steps of the view Routing, which are kept elsewhere
 
 // place: another output has another setup. onBus: EQ and Routing have other channels now.
 export function useSpeakerSetup(visible: boolean, place: string, onBus: (bus: Bus, outs: Out[]) => void) {
   const [state, setState] = useState<Setup | null>(null), [error, setError] = useState(''), [busy, setBusy] = useState(false), steps = useSteps()
-  const now = useRef<Setup | null>(null), queue = useRef<Change[]>([]), sending = useRef(false)
+  const now = useRef<Setup | null>(null), queue = useRef<{ c: Change; at: { place?: string } }[]>([]), sending = useRef(false)
   const show = (u: Setup) => { now.current = u; setState(keep<Setup | null>(u)) }
   const take = (d: Partial<Setup>) => { if (Array.isArray(d.speakers)) { show({ subs: [], ...d } as Setup); onBus(d.bus ?? [], d.outs ?? []) } }
-  usePoll<Partial<Setup>>('/api/speakers', 1000, visible && !busy, take)
+  // Another device changed it: a step for Undo here, too. Not if it belongs to another output.
+  const shownAt = useRef(place), takeNews = (d: Partial<Setup>) => {
+    const was = now.current, back = was && Array.isArray(d.speakers) && (d.place === undefined ? shownAt.current === place : d.place && d.place === was.place) ? backTo(was, { subs: [], ...d } as Setup) : null
+    shownAt.current = place
+    if (back) steps.add(`elsewhere ${about(back)}`, () => put(back))
+    take(d)
+  }
+  usePoll<Partial<Setup>>('/api/speakers', 1000, visible && !busy, takeNews, 'speakers')
   useEffect(() => steps.forget(), [place])
 
   const send = async () => {
@@ -53,7 +70,7 @@ export function useSpeakerSetup(visible: boolean, place: string, onBus: (bus: Bu
     sending.current = true; setBusy(true); setError('')
     try {
       while (queue.current.length) {
-        const d = await post('/api/speakers', queue.current.shift())
+        const { c, at } = queue.current.shift()!, d = await post('/api/speakers', { ...c, ...at })
         if (d.error) { setError(d.error); queue.current = [] }
         if (!queue.current.length) take(d)              // until then there is something newer
       }
@@ -61,8 +78,8 @@ export function useSpeakerSetup(visible: boolean, place: string, onBus: (bus: Bu
   }
   const put = (c: Change) => {
     const last = queue.current.length - 1
-    if (last >= 0 && about(queue.current[last]) === about(c)) queue.current[last] = c
-    else queue.current.push(c)
+    if (last >= 0 && about(queue.current[last].c) === about(c)) queue.current[last] = { c, at: placed() }
+    else queue.current.push({ c, at: placed() })
     show(changed(now.current!, c)); send()
   }
   const change = (c: Change) => {

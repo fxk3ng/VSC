@@ -4,6 +4,18 @@
 
 ### New
 - As loud as stereo: a switch for the upmix that makes it exactly as loud as the stereo it is made from, whatever the music and the sliders (Loudspeakers, Multichannel). It is off at first.
+- Routing: **1:1** connects 1 to 1, 2 to 2 and so on, all at once. In Multichannel, **All to L/R** plays everything on left and right.
+- Control from other devices is in sync: what you change on a phone or tablet moves in the window on the Mac, and the other way round. Undo takes back the last change, whoever made it.
+
+### Changed
+- EQ points and faders are heard while you move them. Before, a quick movement was heard only once the pointer rested.
+
+### Fixed
+- A page that had been open for a while could undo what was changed on another device.
+- An EQ point dragged on one device while another one switched the mode could end up in the EQ of the other mode.
+- A pairing link opened from a mail or a chat in the browser could leave the device without access.
+- A device whose pairing has ended says so, instead of that the engine is not running.
+- Pulling a line in Routing, a fader or a point in the EQ marked the texts around it.
 
 ## 1.2.0
 

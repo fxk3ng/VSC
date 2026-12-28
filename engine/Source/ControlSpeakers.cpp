@@ -185,6 +185,7 @@ static int standIn (int role)
 OutputPatch::Plan ControlServer::planFor (const juce::String& uid)
 {
     const std::lock_guard<std::recursive_mutex> lk (stateMtx);
+    ++planChanges;
     OutputPatch::Plan p;
     p.first = outputPairFor (uid);
     wiredNow = {}; patchNow = {};
@@ -289,6 +290,7 @@ juce::var ControlServer::speakersToVar()
     const double rate = engine.getDeviceState().sampleRate;
 
     juce::DynamicObject::Ptr o = new juce::DynamicObject();
+    o->setProperty ("place", soundPlace());
     o->setProperty ("mode", listeningNames[modeFor (uid)]);
     o->setProperty ("upmix", u.upmix);
     o->setProperty ("layout", layoutNames[u.layout]);
@@ -749,7 +751,9 @@ void ControlServer::addSpeakerRoutes()
         o->setProperty ("device", device);
         o->setProperty ("preset", currentPresetLabel);
         o->setProperty ("listening", listeningToVar());
-        o->setProperty ("eq", soundToVar());
+        auto eq = soundToVar();
+        eq.getDynamicObject()->setProperty ("place", soundPlace());
+        o->setProperty ("eq", eq);
         reply (res, o);
     });
 
@@ -764,6 +768,7 @@ void ControlServer::addSpeakerRoutes()
     server->Post ("/api/speakers", [this] (const httplib::Request& req, httplib::Response& res)
     {
         const auto body = parseBody (req);
+        { const std::lock_guard<std::recursive_mutex> lk (stateMtx); if (isOutdated (body)) return reply (res, speakersToVar()); }
         const auto error = body.isObject() ? changeSpeakers (body) : juce::String ("expected an object");
         auto v = speakersToVar();
         if (error.isNotEmpty()) { res.status = 400; v.getDynamicObject()->setProperty ("error", error); }

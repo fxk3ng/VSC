@@ -51,6 +51,10 @@ private:
     void addSettingsRoutes();
     void addSpeakerRoutes();
     void addMeasureRoutes();
+    void addSyncRoutes();
+    juce::String changesJson();            // a mark for each part of the settings: what differs has changed
+    void countChange (const std::string& path);
+    struct { std::atomic<int> sound { 0 }, mic { 0 }, routing { 0 }, routingIn { 0 }, monitor { 0 }, settings { 0 }; } counted;
     void stopListening();                  // stop the listen thread + close the socket (keeps config)
     const char* bindAddress() const { return remoteAccess ? "0.0.0.0" : "127.0.0.1"; }
     static juce::String lanIPv4();         // first non-loopback IPv4, or empty
@@ -144,6 +148,10 @@ private:
     std::recursive_mutex stateMtx;
     std::string pairingToken;                  // 32 hex digits; LAN clients need it
 
+    // Counted, because what they are about is in files or takes long to compare. See ControlSync.cpp.
+    int pairings = 0;                          // guarded by stateMtx
+    std::atomic<int> planChanges { 0 }, sceneChanges { 0 }, presetChanges { 0 }, measurementChanges { 0 };
+
     std::mutex saveMtx;                        // delayed saving
     std::condition_variable saveCv;
     bool saveDue = false, saveQuit = false;
@@ -164,6 +172,10 @@ private:
     juce::var roomToVar();
     void applyRoom (const juce::var&);         // nothing: no room correction
     juce::var soundToVar();                    // both stages
+    // Whose EQ it is: the mode and its output. Empty while that is changing. A change that names its place
+    // counts only there: one that another device sent just before a switch must not end up in the EQ of the other mode.
+    juce::String soundPlace() const { return changingListening ? juce::String() : juce::String (listeningTo) + "|" + lastProfiledUid; }
+    bool isOutdated (const juce::var& change) const { const auto p = change.getProperty ("place", {}).toString(); return p.isNotEmpty() && p != soundPlace(); }
     void applySound (const juce::var&);
     int listeningTo = headphones;           // guarded by stateMtx, like the next three
     Kept kept[numListening];

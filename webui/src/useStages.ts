@@ -185,7 +185,16 @@ export function useStages(e: Engine, open: boolean) {
   nowAt.current = place
   const latest = useRef({ place, e, want, chosen, chosenRoom, shown, roomLists, roomPre, roomName })
   if (!idle) latest.current = { place, e, want, chosen, chosenRoom, shown, roomLists, roomPre, roomName }
+  // Another device changed the sound or a measurement: from here on that one calculates the filters.
+  // Otherwise both would send theirs, one after the other.
+  const others = `${e.takenOver} ${e.lib.takenOver}`, seen = useRef(others)
   useEffect(() => {
+    if (seen.current !== others) {
+      seen.current = others
+      if (sent.current.out) forget('out')
+      if (sent.current.room) forget('room')
+      return
+    }
     if (idle) return
     const { e, want } = latest.current
     // Only what is new, so that a change of one stage does not restart the other.
@@ -197,7 +206,7 @@ export function useStages(e: Engine, open: boolean) {
     if (next.out) sent.current.out = next.out.label
     if (next.room) sent.current.room = next.room.label
     e.swapCorrection(next, first)
-  }, [wantKey])
+  }, [wantKey, others])
   const forget = (stage: 'out' | 'room') => {
     sent.current[stage] = ''; done.current[stage] = ''
     setPicked((p) => ({ ...p, [stage]: null })); if (stage === 'out') setChosen(null); else setChosenRoom(null)

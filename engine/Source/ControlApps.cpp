@@ -660,6 +660,7 @@ void ControlServer::addSceneRoutes()
                     out.add (sc);
         out.add (juce::var (scene.get()));
         config.saveScenes (out);
+        ++sceneChanges;
         reply (res, scenesList());
     });
 
@@ -707,6 +708,7 @@ void ControlServer::addSceneRoutes()
                 if (auto* so = sc.getDynamicObject(); so != nullptr && so->getProperty ("name").toString() != name)
                     out.add (sc);
         config.saveScenes (out);
+        ++sceneChanges;
         reply (res, scenesList());
     });
 }

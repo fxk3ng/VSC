@@ -92,8 +92,9 @@ void ControlServer::addMeasureRoutes()
 
     // Stored measurements, see MeasurementStore.h. What was measured is only looked
     // at here, so this works from paired devices, too.
-    auto named = [] (httplib::Response& res, const juce::String& name)     // it can differ from what was asked for
+    auto named = [this] (httplib::Response& res, const juce::String& name)     // it can differ from what was asked for
     {
+        ++measurementChanges;
         juce::DynamicObject::Ptr o = new juce::DynamicObject();
         o->setProperty ("name", name);
         reply (res, o);
@@ -172,6 +173,7 @@ void ControlServer::addMeasureRoutes()
         const auto output = b.getProperty ("output", {}).toString();
         if (output.isEmpty()) return refuse (res, 400, "expected {output, room}");
         if (! measurements.saveRoom (output, b.getProperty ("room", {}))) return refuse (res, 500, "The room could not be stored.");
+        ++measurementChanges;
         reply (res, measurements.rooms());
     });
 
@@ -180,6 +182,7 @@ void ControlServer::addMeasureRoutes()
         const auto v = parseBody (req).getProperty ("curves", {});
         if (! v.isArray()) return refuse (res, 400, "expected {curves: [...]}");
         if (! measurements.saveCurves (v)) return refuse (res, 500, "The curves could not be stored.");
+        ++measurementChanges;
         reply (res, measurements.curves());
     });
 }

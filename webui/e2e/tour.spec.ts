@@ -74,7 +74,7 @@ test('what is lit works, the rest waits', async ({ page }) => {
 
   await until(page, 'Or shape it by ear'); await page.waitForTimeout(400)
   const p = (await page.locator('.plot').getByRole('slider', { name: /^Band 1/ }).boundingBox())!
-  await page.mouse.move(p.x + p.width / 2, p.y + p.height / 2); await page.mouse.down(); await page.mouse.move(p.x + 40, p.y - 30, { steps: 4 }); await page.mouse.up()
+  await page.mouse.move(p.x + p.width / 2, p.y + p.height / 2); await page.mouse.down(); await page.mouse.move(p.x + 40, p.y - 30); await page.mouse.up()
   await expect(tour(page)).toContainText('You can take back every change.')
   await expect.poll(() => m.to('/api/eq').at(-1)?.global[0].gainDb).not.toBe(3)
   await tour(page).getByRole('button', { name: 'Undo' }).click()

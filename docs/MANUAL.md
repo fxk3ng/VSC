@@ -5,6 +5,7 @@ How to use VSC, and how it calculates. Installing it is in the [README](../READM
 - [Use](#use)
 - [Plugins](#plugins)
 - [Loudspeakers and subwoofers](#loudspeakers-and-subwoofers)
+- [All lines at once](#all-lines-at-once)
 - [Upmix](#upmix)
 - [Measuring loudspeakers](#measuring-loudspeakers)
 - [If something is wrong](#if-something-is-wrong)
@@ -18,7 +19,7 @@ Open **VSC Engine**. The same controls are also at <http://localhost:8777> in an
 | EQ | On top the signal chain, from your apps to the output: what is loaded into each part, and a switch to hear the difference. Click a part to open it below. **Edit by hand**: drag a point for frequency and gain, scroll on it for the width, double-click for a new one. Or load a **Measurement**, a correction from the **Database**, or one of **Your presets**. Every step can be undone |
 | Headphones, 2.0 / 2.1, Multichannel | The three buttons at the top switch the output, the EQ and the correction in one go, and show only what this mode has a use for. Choose the device and the channels of each under EQ > Output or Settings > Output |
 | Loudspeakers | Which ones you have, where they are connected, a check by ear, subwoofers, crossover and the upmix, see below. Not with headphones |
-| Routing | Pull a line from an upper dot to a lower one. With more than two loudspeakers, one page has their signals on the way to the outputs, the other one what your apps play into them. |
+| Routing | Pull a line from an upper dot to a lower one. **1:1**, and in Multichannel **All to L/R**, set all lines at once, see [below](#all-lines-at-once). With more than two loudspeakers, one page has their signals on the way to the outputs, the other one what your apps play into them. |
 | Microphone | The way of a microphone into VSC, for recording: which one, its EQ, a plugin, and the channels it goes to |
 | Apps | Volume, mute and transport for each app. At 0 dB an app plays untouched; at any other volume it runs through VSC. **Master** and **Slave** set who lowers whom; press the lit one again to leave an app out |
 | Measure | The setup assistant for placement and measurement, single measurements, and the stored ones, see below |
@@ -112,6 +113,17 @@ microphone; the others follow from when the sound arrives. The distance of a sub
 working together, and the target curve is for all alike. **Check at position 1** measures again through everything.
 
 So far this is tested in calculated rooms only. In one of 6 x 4 x 2.5 m with two subwoofers at each end, **Absorb** halved the time in which the bass dies away.
+
+## All lines at once
+
+Buttons in **Routing**. The one that is lit is how the lines are now, and **Undo** brings the old ones back.
+
+- **1:1** connects 1 to 1, 2 to 2, 3 to 3 and so on. All other lines go away.
+- **All to L/R**, only in **Multichannel**, connects all left ones to the left, all right ones to the right and the centre to both. The channels of VSC count as films use them: 1 L, 2 R, 3 centre, 4 subwoofer, 5 and 7 left,
+  6 and 8 right, and above that odd ones left, even ones right. The subwoofer channel stays out, as is usual for stereo (ITU-R BS.775).
+
+The buttons change lines only, never a fader. From your apps, every line plays at full level, so films get louder than usual in stereo: ITU-R BS.775 takes the centre and the surround channels down by 3 dB.
+For the same, turn the faders of 3 and 5 to 8 to -3 dB. From the signals to the outputs, one that plays on two outputs is 3 dB lower on each by itself.
 
 ## Upmix
 
@@ -293,6 +305,18 @@ calculated bass agrees with a simulation of the wave itself to within 1 dB; as a
 Reflections are kept out of the calculation of the filters; they are not cancelled. That would take long FIR filters, and holds only for
 one point in the room. Sweeps never exceed -6 dB and never go through mono, dim, mute or the howling protection. Measuring works
 only on the Mac itself. Stored measurements can also be used from paired devices.
+
+## Control from other devices
+
+Switch on **Settings > Other devices** on the Mac, and open the link shown there on the phone or tablet. It is in the same network, and the link pairs it.
+
+- All devices and the window on the Mac show the same: EQ, Routing, volumes, loudspeakers, modes, presets and measurements. A change on one is on the others
+  after a moment, also while you are still moving something. Two people can move different faders at the same time.
+- Which view is open, and how large it is, is up to each device.
+- **Undo** takes back the last change of the sound, Routing or the loudspeakers, also if it was made on another device.
+- If two devices move the same thing, the last one counts. In the EQ this goes for all points of the headphones or the loudspeaker together.
+- New devices are paired on the Mac, and measuring is done there, too. **Unpair all devices** ends every pairing.
+- The connection is not encrypted. Use it only in a network you trust.
 
 ## If something is wrong
 

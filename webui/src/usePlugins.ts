@@ -23,7 +23,7 @@ export function usePlugins(visible: boolean) {
   const [busy, setBusy] = useState(0)                      // answers from before a click are not taken for the news
   const [starting, setStarting] = useState('')             // name of the plugin that is being started
   const [error, setError] = useState('')
-  usePoll<Partial<State>>('/api/plugins', state.searching ? 300 : 1000, visible && !busy, (d) => setState(keep(stateFrom(d))))
+  usePoll<Partial<State>>('/api/plugins', state.searching ? 300 : 1000, visible && !busy, (d) => setState(keep(stateFrom(d))), 'plugins')
 
   const has = useRef(0)
   useEffect(() => {

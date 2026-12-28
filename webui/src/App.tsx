@@ -6,12 +6,11 @@ import { CHANGED, TAIL } from './library'
 import MeasureView from './MeasureView'
 import MicView from './MicView'
 import { LISTEN } from './OutputOf'
-import RoutingView from './RoutingView'
 import SettingsPanel from './SettingsPanel'
 import SetupGuide from './SetupGuide'
 import Tour from './Tour'
 import { Btn } from './ui'
-import SignalRouting from './SignalRouting'
+import SignalRouting, { PlainRouting } from './SignalRouting'
 import SpeakersView from './SpeakersView'
 import { useEngine } from './useEngine'
 import Zoom from './Zoom'
@@ -19,12 +18,19 @@ import Zoom from './Zoom'
 // The last two are not there with headphones; the others stay where they are.
 const VIEWS = [['eq', 'EQ', 'Correct your headphones, your loudspeakers and the room'], ['routing', 'Routing', 'Connect and level the channels of the output'], ['apps', 'Apps', 'A volume for each app'], ['mic', 'Microphone', 'Your microphone on its way into VSC, for recording'], ['speakers', 'Loudspeakers', 'Where each loudspeaker is, the subwoofer, and more channels from stereo'], ['measure', 'Measure', 'Measure your loudspeakers, and manage the measurements']] as const
 
+// Pulling something in a drawing must not mark the texts around it. WebKit, so also the window of
+// VSC, does that in spite of pointer capture, and user-select: none on the drawing is not enough.
+let pulling = false
+addEventListener('pointerdown', (e) => { pulling = e.target instanceof SVGElement }, true)
+for (const end of ['pointerup', 'pointercancel']) addEventListener(end, () => { pulling = false }, true)
+addEventListener('selectstart', (e) => { if (pulling) e.preventDefault() })
+
 export default function App() {
   const e = useEngine(), [tour, setTour] = useState(false)
   const { monitor, feedback, connected } = e
   const open = e.devices.find((d) => d.uid === e.output), device = open && e.playsOn
   const rate = e.audio.sampleRate ? `, ${+(e.audio.sampleRate / 1000).toFixed(1)} kHz` : ''
-  const state = connected ? (device ? device + rate : 'Connected') : connected === null ? 'Connecting' : 'Engine not running'
+  const state = connected ? (device ? device + rate : 'Connected') : connected === null ? 'Connecting' : e.unpaired ? 'Not paired' : 'Engine not running'
   const freq = feedback.frequency >= 1000 ? `${(feedback.frequency / 1000).toFixed(1)} kHz` : `${Math.round(feedback.frequency)} Hz`
 
   return (<>
@@ -52,7 +58,8 @@ export default function App() {
       <Zoom />
     </header>
 
-    {connected === false && <div className="note bad" role="alert"><b>The VSC engine is not running.</b> Changes made here have no effect. Open the VSC Engine app; this page reconnects by itself.</div>}
+    {connected === false && e.unpaired && <div className="note bad" role="alert"><b>This device is not paired any more.</b> Open the new pairing link: on the Mac, in Settings &gt; Other devices.</div>}
+    {connected === false && !e.unpaired && <div className="note bad" role="alert"><b>The VSC engine is not running.</b> Changes made here have no effect. Open the VSC Engine app; this page reconnects by itself.</div>}
     {e.remote.notice && <div className="note" role="status">{e.remote.notice}</div>}
     {e.problem && <div className="note" role="alert">{e.problem} <Btn look="small" onClick={() => e.setProblem('')}>OK</Btn></div>}
     {open && e.pair + 1 > Math.max(2, open.channels) && <div className="note bad" role="alert"><b>No sound: {open.name} has no channels {e.pair}/{e.pair + 1} at the moment.</b> Choose others in Settings. Some devices have fewer channels at a high sample rate.</div>}
@@ -70,10 +77,7 @@ export default function App() {
       {e.view === 'measure' && <MeasureView e={e} />}
       {e.view === 'routing' && (!e.routing ? <p className="empty">Loading…</p>
         : e.bus.length ? <SignalRouting e={e} routing={e.routing} device={device ?? 'Output'} />
-        : <>
-          <div className="tools"><span className="grow" /><Btn onClick={e.setup.undo} disabled={!e.setup.canUndo} title="Undo the last change (⌘Z)">Undo</Btn></div>
-          <RoutingView key="out" config={e.routing} onChange={e.stepRouting} side="out" sourceTitle="VSC channels, filled by your apps" destTitle={device ?? 'Output'} />
-        </>)}
+        : <PlainRouting e={e} routing={e.routing} device={device ?? 'Output'} />)}
       </Crash>
     </main>
     {tour && <Crash of="tour"><Tour e={e} onEnd={() => setTour(false)} /></Crash>}

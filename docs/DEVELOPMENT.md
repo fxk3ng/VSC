@@ -122,6 +122,8 @@ node browser-extension-live-test.mjs           # and in the real Firefox and Chr
 The pictures and the demo in the README come from the real engine in its test mode, with made-up apps, devices and measurements.
 After a change that is visible there (needs `ffmpeg`, takes a minute): `cd webui && npx playwright test -c pictures`
 
+Two pages on one real engine, without audio, as with a phone beside the window on the Mac: `cd webui && npx playwright test -c sync`. `VSC_APP` names the app if it is not in `engine/build`.
+
 For work on the web UI without audio: `cd webui && npm run build && node dev/mock-engine.mjs`.
 With a running engine: `npm run dev`.
 
@@ -166,7 +168,21 @@ and permissions survive updates.
 `App.tsx` is the frame, `Crash.tsx` keeps a mistake in one view from taking the others along. `useEngine.ts` holds the state and what is open, with `useDevices.ts`, `useApps.ts`, `usePlugins.ts` and `useStages.ts` for
 their parts, and `useSteps.ts` for undo. All requests go through `api.ts`. Views: `EqView.tsx`
 (signal chain from `Chain.tsx`; below it `Editor.tsx`, `Measured.tsx`, `ModelSearch.tsx`, `PresetList.tsx` or `OutputOf.tsx`), `RoutingView.tsx`,
-`SignalRouting.tsx` (Routing with more than left and right), `SpeakersView.tsx` (with `speakerSetup.ts`; from a measurement `SystemSetup.tsx` with `bass.ts`), `AppsView.tsx`, `MicView.tsx`, `MeasureView.tsx` (from there `Assistant.tsx`, `Recording.tsx` and `Furniture.tsx`); `PluginPanel.tsx` is used in the EQ and the microphone view. Rules, checked in `webui/e2e/clarity.spec.ts`:
+`SignalRouting.tsx` (Routing with more than left and right), `wires.tsx` (its buttons for all lines at once), `SpeakersView.tsx` (with `speakerSetup.ts`; from a measurement `SystemSetup.tsx` with `bass.ts`), `AppsView.tsx`, `MicView.tsx`, `MeasureView.tsx` (from there `Assistant.tsx`, `Recording.tsx` and `Furniture.tsx`); `PluginPanel.tsx` is used in the EQ and the microphone view. Rules, checked in `webui/e2e/clarity.spec.ts`:
+
+**Several pages at once** (`sync.ts`, `ControlSync.cpp`, `webui/sync`). `GET /api/changes` has a mark for each part of the settings. A page looks at the marks four times a second, and every 60 ms
+while something moves; when one is new, it fetches that part (`useNews`, or `part` in `usePoll`).
+
+- A mark is made of what the engine holds and of how often a page has changed it (`countChange`), so it never comes back to an earlier one. Without the count, a page that switches
+  something on, while another one switches it off again before the next look, would go on showing "on".
+- What this page changes itself goes through an `Own`. While it is on its way, and 120 ms longer, no answer is taken over: it may be older than what is shown.
+- Something dragged is sent every 40 ms, always the newest, and the next one only after the answer to the last (`Later`, `flush` in `useEngine.ts`), so it is heard on the way and arrives in order.
+- Routing sends only what was moved (`useRouting.ts`). The EQ is sent as a whole for each stage: if two devices move points in the same one, the last counts.
+- A change from elsewhere is one step for undo per second of movement; in Routing, faders and wires are steps of their own. With another output or mode, the steps are gone: they belong to the EQ of the old one.
+- Changes of the EQ, Routing and the loudspeakers name their `place`, the mode and its output (`placed()`). The engine ignores one for another place (`isOutdated`):
+  an EQ that is being dragged on the phone while the Mac switches to the loudspeakers must not end up in theirs.
+- Filters from a measurement are calculated in the page. After a change from elsewhere it gives up its choice (`others` in `useStages.ts`); otherwise two pages would send theirs in turns.
+- A new part of the settings needs its mark in `changesJson()`, and a test in `sync.spec.ts`.
 
 - Blue is only for what is on. A view, a tab or a card that is open is marked in white; the one next step is a white button.
 - Nothing moves under the pointer: no state changes the weight of a label, and buttons are disabled instead of hidden.
@@ -177,7 +193,7 @@ see that it was done (`did`) and how it goes back (`back`). After a change in a 
 
 ## REST API
 
-The routes are in `engine/Source/Control*.cpp`, by topic: `Sound` (EQ, routing, presets, devices, plugins, meters), `Speakers`, `Apps` (also browsers and scenes) and `Measure`; `ControlServer.cpp` has the
+The routes are in `engine/Source/Control*.cpp`, by topic: `Sound` (EQ, routing, presets, devices, plugins, meters), `Speakers`, `Apps` (also browsers and scenes), `Measure` and `Sync` (what has changed); `ControlServer.cpp` has the
 rest: the page, access, settings. Answers go through `ControlJson.h`; one that refuses has `error`, a text for the user.
 
 Everything is mirrored per side (`…` / `…/in` = output / input).
@@ -189,7 +205,8 @@ Everything is mirrored per side (`…` / `…/in` = output / input).
 | `GET/POST /api/speakers` | Setup of the open output in its mode: `{mode, upmix, layout: "2", "3", "4", "5", "7" or "5+2", sub, centre, surround, crossover, solo, speakers: [{role, wires: [channels], level, phase, distance, cut, placed}], subs: [{channel, level, delay, phase, back}]}`. `cut`: Hz, 0 full range, −1 the common crossover. `back` is only a note for the interface. POST any part; `speakers` and `subs` may name just the ones that change; `wires: {role: [channels]}`, or `null` for what fits the output. Answers also `outputs`, `delayMs`, `shared` (too few channels), `custom` (wired by hand), `bus` (the signals in the order of Routing) and `outs` (`[{channel, plays}]`, the channels in the order of EQ); both are empty for headphones and plain 2.0 |
 | `POST /api/speakers/noise` | A short noise from one loudspeaker, `{role, channel}`; the channel is for one of several subwoofers. Through wires, faders and EQ; in plain 2.0 `L` and `R` through the matrix. 409 if it is off or not connected |
 | `POST /api/listening` | `{mode: "headphones", "loudspeakers" or "multichannel", device, channel}` |
-| `GET/POST /api/routing` · `/api/routing/in` | Mixer matrix, per-strip gain/phase, master |
+| `GET/POST /api/routing` · `/api/routing/in` | Mixer matrix, per-strip gain/phase, master. A POST can have only a part; `null` in a list leaves that one as it is |
+| `GET /api/changes` | A short mark for each part of the settings (`{sound, mic, routing, …}`). It is another one after a change of that part, and after a start |
 | `GET /api/output-devices` · `POST /api/output-device` | List / select output |
 | `GET /api/input-devices` · `POST /api/input-device` | List / select input (`{uid}`, `"none"` = off) |
 | `GET/POST /api/audio-settings` | Sample rate + buffer size (`{sampleRate, bufferSize, sampleRates[], bufferSizes[]}`) |

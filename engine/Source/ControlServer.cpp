@@ -83,6 +83,7 @@ void ControlServer::newPairingToken()
         t += "0123456789abcdef"[v & 15u];
     }
     pairingToken = t;
+    ++pairings;
     updateSettings ([&t] (juce::DynamicObject& o) { o.setProperty ("pairingToken", juce::String (t)); });
 }
 
@@ -392,9 +393,12 @@ bool ControlServer::buildAndListen()
     // connection, not just for one request. The browser extension alone holds
     // several (it syncs twice a second), each open UI tab holds more, and any
     // LAN client adds to that — the default here is only 8, which the extension
-    // plus one UI can nearly exhaust, stalling requests. Idle threads are cheap;
-    // give it real headroom.
-    server->new_task_queue = [] { return new httplib::ThreadPool (32); };
+    // plus one UI can nearly exhaust, stalling requests. A browser holds up to six
+    // for each page. Idle threads are cheap; give it real headroom.
+    server->new_task_queue = [] { return new httplib::ThreadPool (64); };
+    // An answer is written in two pieces. Without this the second one waits until the
+    // other device has confirmed the first, which over a network can take longer than all the rest.
+    server->set_tcp_nodelay (true);
 
     // --- Who may talk to us; the rules are in HttpGuard.h ---
     server->set_payload_max_length (httpguard::maxUpload);
@@ -404,12 +408,15 @@ bool ControlServer::buildAndListen()
         std::string token;
         { const std::lock_guard<std::recursive_mutex> lk (stateMtx); token = pairingToken; }
 
-        // Opening a pairing link: remember the token and drop it from the address bar.
+        // Opening a pairing link: remember the token and drop it from the address bar. By a page and
+        // not by a redirect: after a click on a website, such as the user's mail, a redirect still
+        // counts as coming from there, and the browser does not send a strict cookie along.
         if (req.method == "GET" && req.path == "/" && req.has_param ("pair")
             && httpguard::tokenMatches (req.get_param_value ("pair"), token))
         {
             res.set_header ("Set-Cookie", "vsc_pair=" + token + "; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000");
-            res.set_redirect ("/", 303);
+            res.set_header ("Cache-Control", "no-store");
+            res.set_content ("<!doctype html><title>VSC</title><meta http-equiv=\"refresh\" content=\"1;url=/\"><script>location.replace('/')</script>", "text/html");
             return Handled::Handled;
         }
 
@@ -422,7 +429,7 @@ bool ControlServer::buildAndListen()
         r.taggedExtension = req.has_header ("X-VSC-Extension");
         r.length = req.get_header_value_u64 ("Content-Length");
         int status = httpguard::check (r, token);
-        if (status == 0) return Handled::Unhandled;
+        if (status == 0) { if (req.method == "POST") countChange (req.path); return Handled::Unhandled; }
         res.status = status;
         res.set_content (status == 401
             ? "This device is not paired. On the Mac, open VSC > Settings > Other devices and use the pairing link shown there.\n"
@@ -461,6 +468,7 @@ bool ControlServer::buildAndListen()
     addSettingsRoutes();
     addSpeakerRoutes();
     addMeasureRoutes();
+    addSyncRoutes();
 
     if (! server->bind_to_port (bindAddress(), port))
     {

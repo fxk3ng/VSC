@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Shot, Target } from './measure'
 import { FAILED, NO_ANSWER } from './api'
+import { alike, Own, useNews } from './sync'
 import { oldMeasurements } from './oldStore'
 import { BASS, Place, ROOM, Room, Trial } from './placement'
 import { Amounts, BANDS, THINGS } from './reverb'
@@ -114,11 +115,20 @@ export function useLibrary() {
   const put = (f: (l: Item[]) => Item[]) => { now.current = f(now.current).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })); setItems(now.current) }
   const failed = (x: unknown) => setError((x as Error).message)
 
-  const refresh = () => ask('').then((r) => r.json()).then((d) => {
+  const [own] = useState(() => new Own()), tell = (...a: Parameters<typeof ask>) => own.run(ask(...a))
+  const takeAll = (d: any) => {
     // What was changed here a moment ago is newer than the answer.
-    put((old) => (Array.isArray(d.items) ? d.items : []).map((i: any) => (waiting.current.has(i.name) && old.find((o) => o.name === i.name)) || { name: String(i.name), info: infoFrom(i.info) }))
-    setCurves(curvesFrom(d.curves)); setReady(true)
+    put((old) => (Array.isArray(d.items) ? d.items : []).map((i: any) => { const was = old.find((o) => o.name === i.name), item = { name: String(i.name), info: infoFrom(i.info) }; return was && (waiting.current.has(i.name) || alike(was, item)) ? was : item }))
+    setCurves((old) => { const c = curvesFrom(d.curves); return alike(old, c) ? old : c }); setReady(true)
     setStands((old) => ({ ...Object.fromEntries(Object.entries(d.rooms ?? {}).map(([k, v]) => [k, standFrom(v)])), ...Object.fromEntries([...rooms.current.keys()].map((k) => [k, old[k]])) }))
+  }
+  const refresh = () => ask('').then((r) => r.json()).then(takeAll)
+  // How often another device has changed a measurement or a curve: what follows from it is up to that one.
+  const [takenOver, setTakenOver] = useState(0), shown = useRef(curves)
+  shown.current = curves
+  useNews<any>('measurements', '/api/measurements', own, (d) => {
+    const was = now.current; takeAll(d)
+    if (was.length !== now.current.length || was.some((i, k) => i !== now.current[k]) || !alike(shown.current, curvesFrom(d.curves))) setTakenOver((n) => n + 1)
   })
   const shotsOf = (name: string): Promise<Shots> => {
     const date = now.current.find((i) => i.name === name)?.info.date ?? '', known = files.current.get(name)
@@ -135,14 +145,14 @@ export function useLibrary() {
   }
   // Returns the name it got: some characters cannot be in a file name.
   const store = async (name: string, info: Info, shots: Shots, replace = false): Promise<string> => {
-    const { name: got } = await (await ask(`/file?name=${encodeURIComponent(name)}${replace ? '&replace=1' : ''}`, pack(info, shots))).json()
+    const { name: got } = await (await tell(`/file?name=${encodeURIComponent(name)}${replace ? '&replace=1' : ''}`, pack(info, shots))).json()
     files.current.set(got, { date: info.date, shots: Promise.resolve(shots) })
     put((l) => [...l.filter((i) => i.name !== got), { name: got, info }]); return got
   }
   const send = (name: string, more?: RequestInit) => {
     window.clearTimeout(waiting.current.get(name)); waiting.current.delete(name)
     const i = now.current.find((x) => x.name === name)
-    return i ? ask('/info', i, more).then(() => {}, failed) : Promise.resolve()
+    return i ? tell('/info', i, more).then(() => {}, failed) : Promise.resolve()
   }
   // Heard at once, stored when it rests.
   const change = (name: string, patch: Partial<Omit<Info, 'tune'>> & { tune?: Partial<Tune> }) => {
@@ -153,14 +163,14 @@ export function useLibrary() {
   const rename = async (name: string, to: string): Promise<string | null> => {
     try {
       if (waiting.current.has(name)) await send(name)
-      const { name: got } = await (await ask('/rename', { name, to })).json()
+      const { name: got } = await (await tell('/rename', { name, to })).json()
       const file = files.current.get(name); files.current.delete(name); if (file) files.current.set(got, file)
       put((l) => l.map((i) => (i.name === name ? { ...i, name: got } : i))); setError(''); return got
     } catch (x) { failed(x); return null }
   }
   const remove = (name: string) => {
     window.clearTimeout(waiting.current.get(name)); waiting.current.delete(name)
-    return ask('/delete', { name }).then(() => { files.current.delete(name); put((l) => l.filter((i) => i.name !== name)) }, failed)
+    return tell('/delete', { name }).then(() => { files.current.delete(name); put((l) => l.filter((i) => i.name !== name)) }, failed)
   }
   const show = (name: string) => ask('/show', { name }).then(() => setError(''), failed)
   const importFile = async (f: File): Promise<string | null> => {
@@ -171,10 +181,10 @@ export function useLibrary() {
     setStands((o) => ({ ...o, [output]: stand }))
     if (!output) return                                                                // no output is open: kept until there is one
     window.clearTimeout(rooms.current.get(output)?.timer)
-    const send = (more?: RequestInit) => { rooms.current.delete(output); ask('/room', { output, room: stand }, more).catch(failed) }
+    const send = (more?: RequestInit) => { rooms.current.delete(output); tell('/room', { output, room: stand }, more).catch(failed) }
     rooms.current.set(output, { timer: window.setTimeout(send, 600), send })
   }
-  const saveCurves = (c: Curve[]) => { setCurves(c); ask('/curves', { curves: c }).catch(failed) }
+  const saveCurves = (c: Curve[]) => { setCurves(c); tell('/curves', { curves: c }).catch(failed) }
 
   const moving = useRef(false)
   useEffect(() => {
@@ -193,7 +203,7 @@ export function useLibrary() {
     return () => window.removeEventListener('pagehide', last)
   }, [])
 
-  return { items, curves, ready, error, setError, refresh, shotsOf, free, store, change, rename, remove, show, importFile, saveCurves, stands, setStand, guide, setGuide }
+  return { items, curves, takenOver, ready, error, setError, refresh, shotsOf, free, store, change, rename, remove, show, importFile, saveCurves, stands, setStand, guide, setGuide }
 }
 export type Library = ReturnType<typeof useLibrary>
 

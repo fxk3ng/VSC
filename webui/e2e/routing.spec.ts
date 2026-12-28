@@ -1,15 +1,17 @@
 import { test, expect, type Page } from '@playwright/test'
+import { patched } from '../src/useRouting'
 
 const strips = (n: number) => Array.from({ length: n }, () => ({ gain: 1, phase: false }))
-async function openRouting(page: Page, posted: any[]) {
+// posted: what the engine has after each change. Only what was moved is sent.
+async function openRouting(page: Page, posted: any[], n = 4) {
+  let now: any = { master: 1, inputs: strips(n), outputs: strips(2), numInputs: n, numOutputs: 2, matrix: Array.from({ length: n }, (_, i) => [i === 0, i === 1]) }
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname
     if (route.request().method() === 'POST') {
-      if (path === '/api/routing') posted.push(route.request().postDataJSON())
+      if (path === '/api/routing') { posted.push(now = patched(now, route.request().postDataJSON())); return route.fulfill({ json: now }) }
       return route.fulfill({ json: {} })
     }
-    if (path === '/api/routing') return route.fulfill({ json: { master: 1, inputs: strips(4), outputs: strips(2), numInputs: 4, numOutputs: 2,
-      matrix: [[true, false], [false, true], [false, false], [false, false]] } })
+    if (path === '/api/routing') return route.fulfill({ json: now })
     if (path === '/api/eq') return route.fulfill({ json: { global: [], channels: [[], []], numChannels: 2 } })
     return route.fulfill({ json: {} })
   })
@@ -52,6 +54,26 @@ test.describe('Routing', () => {
     await page.mouse.move(at[0], at[1] - 40, { steps: 3 })
     await page.mouse.up()
     await expect.poll(() => posted.at(-1)?.matrix[3]).toEqual([false, false])
+  })
+
+  test('all wires at once: 1:1, and back. In stereo there is nothing to bring to left and right', async ({ page }) => {
+    const posted: any[] = [], button = (name: string) => page.getByRole('group', { name: 'All wires' }).getByRole('button', { name }), last = () => posted.at(-1)?.matrix.map((r: boolean[]) => (r[0] ? 'L' : '') + (r[1] ? 'R' : '')).join(), undo = page.getByRole('button', { name: 'Undo' })
+    await openRouting(page, posted, 10); await expect(button('All to L/R')).toHaveCount(0)
+    await expect(button('1:1')).toHaveAttribute('aria-pressed', 'true'); await button('1:1').click(); await expect(undo).toBeDisabled()       // as it is already: no step
+    await page.locator('[data-wire="0-0"]').click({ button: 'left', force: true }); await expect.poll(last).toBe(',R,,,,,,,,'); await expect(button('1:1')).toHaveAttribute('aria-pressed', 'false')
+    await button('1:1').click(); await expect.poll(last).toBe('L,R,,,,,,,,'); await expect(button('1:1')).toHaveAttribute('aria-pressed', 'true'); expect(posted.at(-1).inputs[2].gain).toBe(1)
+    await undo.click(); await expect.poll(last).toBe(',R,,,,,,,,'); await undo.click(); await expect.poll(last).toBe('L,R,,,,,,,,'); await expect(undo).toBeDisabled()
+  })
+
+  // Only WebKit marks texts while something is pulled, and these tests run in Chromium. So this asks whether it would be allowed to.
+  test('while a line is pulled no text can be marked, before and after it can', async ({ page }) => {
+    await openRouting(page, [])
+    const may = () => page.evaluate(() => document.querySelector('.hint')!.dispatchEvent(new Event('selectstart', { bubbles: true, cancelable: true })))
+    const b = (await page.getByRole('button', { name: 'Connect source 4' }).boundingBox())!, field = page.getByRole('textbox', { name: 'Source 1 volume in dB' })
+    expect(await may()).toBe(true)
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await page.mouse.down(); await page.mouse.move(b.x, b.y + 300, { steps: 3 }); expect(await may()).toBe(false)
+    await page.mouse.up(); expect(await may()).toBe(true)
+    await field.hover(); await page.mouse.down(); expect(await may()).toBe(true); await page.mouse.up()                    // what is typed can be marked
   })
 
   test('faders, dB fields and phase', async ({ page }) => {
