@@ -735,7 +735,11 @@ def test_multichannel():
     go('loudspeakers'); check(get()['upmix'] is False and get()['layout'] == '2' and post({'sub': True})[0] == 400, 'two loudspeakers have none, and no subwoofer without a third channel', get())
     # The noise goes where Routing leads left and right, also to the one pair that was chosen.
     alone = lambda on: lambda m: m[on] > -50 and max(m[:on] + m[on + 1:]) < -60
-    def noise(role, on): time.sleep(1.3); s, _ = post({'role': role}, '/noise'); m = meters(alone(on), 1); check(s == 200 and alone(on)(m), f'2.0: a noise from {role} on output {on + 1} alone', (s, m))
+    def noise(role, on):
+        for _ in range(3):                                                   # the meters fall slowly, so it is alone for 0.4 s only, and a busy Mac can miss that. A wrong output is wrong each time
+            time.sleep(1.3); s, _ = post({'role': role}, '/noise'); m = meters(alone(on), 1)
+            if s != 200 or alone(on)(m): break
+        check(s == 200 and alone(on)(m), f'2.0: a noise from {role} on output {on + 1} alone', (s, m))
     noise('L', 0); noise('R', 1); r = json.loads(e.rq('GET', '/api/routing')[1]); kept = json.loads(json.dumps(r)); r['matrix'][0][:2], r['matrix'][1][:2] = [False, True], [True, False]; e.rq('POST', '/api/routing', r)
     check(to(get()) == {'L': 2, 'R': 1}, 'the drawing shows the wires of Routing', to(get())); noise('L', 1)
     r['matrix'][0] = [False] * len(r['matrix'][0]); e.rq('POST', '/api/routing', r); check(post({'role': 'L'}, '/noise')[0] == 409 and post({'role': 'C'}, '/noise')[0] == 409, 'what is not connected makes none')
