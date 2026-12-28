@@ -189,9 +189,10 @@ its calibration file; the one in a Mac is too close to its loudspeakers.
 3. **Check**: one sweep from each loudspeaker. VSC shows which one is closer or louder, where bass is missing at your seat, and which
    surfaces reflect too much. If another place promises a more even bass, it says what to move and how far. Move it, measure
    again, and compare it with what you tried before.
-4. **Measure**: the measurement around your seat, position by position.
+4. **Furniture**: how long the room goes on sounding, and what would change it, see below.
+5. **Measure**: the measurement around your seat, position by position.
 
-**New measurement** starts with step 4, and with a subwoofer or in Multichannel it measures all loudspeakers (see above). It says where the microphone goes next, and how far from where it is:
+**New measurement** starts with step 5, and with a subwoofer or in Multichannel it measures all loudspeakers (see above). It says where the microphone goes next, and how far from where it is:
 
 - **Quick** (3 positions in a row), **One seat** (3 x 3, 15 cm apart), **Sofa** (5 in a row, 30 cm apart) or **Own grid** (up to 25). Position 1 is where your head usually is.
 - VSC finds a level, beginning quietly, and plays one sweep (15 Hz to 22 kHz, 5.5 s) from each loudspeaker. With **Go on by itself** you
@@ -219,6 +220,35 @@ again through both stages.
 
 Measurements are files (`.vscm`) in `~/Library/Application Support/VSC/measurements`, with the recordings and all settings.
 **Show in Finder** leads there. To use one on another Mac, copy it and choose **Import a file**.
+
+### Reverberation and furniture
+
+**Furniture** is a step of the setup assistant, and a button at every stored measurement. It shows the reverberation time (until the
+sound has fallen by 60 dB) from 125 Hz to 4 kHz. 0.2 to 0.4 s are good for listening. If it is longer, VSC proposes what to add:
+rug, curtain, sofa, bookshelf, absorbers, or wood panels for the bass. Press minus and plus to try something else; the blue curve and
+the drawing follow. The amounts come on top of what is in the room now. **Use the proposal** brings back what VSC suggests.
+
+Afterwards press **Measure again**: the dashed curve is how it was before. Furniture comes before the measurement around the seat,
+because the correction should be made for the room as it stays.
+
+- Bass that lasts too long needs thick absorbers or thin wood with air behind it. Rugs and curtains take only the treble, and too many
+  of them make a room dull and boomy at once.
+- Spread things over the floor and the walls. A rug alone does little for the sound between two bare walls.
+- The size of the room comes from your drawing. Without one, VSC says so and calculates with 5 x 4 m.
+
+How it is calculated:
+
+- Backward integration of the impulse responses in octaves, averaged over loudspeakers and positions, and a line from -5 to -25 dB
+  (T20, as in ISO 3382), or to -15 dB if the noise is close. The noise is subtracted. If it is too close, there is no number. The direct
+  sound is left out, because your seat is closer to the loudspeakers than that standard wants the microphone to be.
+- What is good comes from EBU Tech 3276: 0.2 to 0.4 s on average from 200 Hz to 4 kHz, and more in the bass (0.55 s at 125 Hz).
+- The change is calculated with the absorption of each material and the size of the room, for each direction of the room by
+  itself (Arau-Puchades). Mineral wool is from a laboratory report, the other values are from common tables. For bookshelves the tables
+  differ a lot, so VSC uses the lower value.
+- It is an estimate. In a calculated room with absorption on floor, sides and front, it was right to within 12 %. In an empty room
+  with everything on one surface, the real change is smaller than calculated.
+
+### The measurement
 
 How it is calculated:
 

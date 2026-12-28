@@ -7,7 +7,8 @@ Page: <https://addons.mozilla.org/developers/addon/submit/>. The account is free
    - *On this site*: public in the store. A person at Mozilla may test it, and needs VSC for that, so
      VSC has to be downloadable first.
    - *On your own*: Mozilla only signs the file. Nobody finds it, but Firefox keeps it after a restart.
-2. Upload the zip. Compatible with **Firefox** only, not Firefox for Android.
+2. Upload the zip. Compatible with **Firefox** only, not Firefox for Android. It needs Firefox 142: from there on the key about
+   data collection is known everywhere, also on Android, and Mozilla's check has nothing to warn about.
 3. Minified or generated code: **No**.
 4. Fill in the texts below. The email address and your profile name are visible to everyone.
 5. With *On your own*, or once the store has approved it: download the signed `.xpi`, save it as

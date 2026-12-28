@@ -126,6 +126,7 @@ export type Trial = {
   later: number                                              // seconds the right one arrives later
   louder: number                                             // dB the right one is louder, 300 Hz to 3 kHz
   early: Early[]                                             // 1 to 8 kHz, against the direct sound
+  rt?: number[]                                              // reverberation times, see reverb.ts. Not in checks before 1.2
 }
 const round = (v: number, step: number) => Math.round(v / step) * step
 

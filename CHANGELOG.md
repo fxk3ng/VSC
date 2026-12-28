@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0
+
+### New
+- Reverberation time: every measurement now shows how long the room goes on sounding, from 125 Hz to 4 kHz, also those you already have (Measure, then Furniture).
+- Furniture advice in the setup assistant: what brings the room to where it is good for listening, how much of it, and where it goes. Try more or less of each, and curve and drawing follow.
+
+### Changed
+- The Firefox add-on needs Firefox 142 or newer. Before, it was 140, which Mozilla's check warned about.
+
 ## 1.1.0
 
 ### New

@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import Assistant from './Assistant'
-import { baseOf, Item, measuredWith, positions, when } from './library'
+import Assistant, { useIdea } from './Assistant'
+import Furniture, { useReverb } from './Furniture'
+import { baseOf, Item, measuredWith, positions, Stand, when } from './library'
+import type { Shot } from './measure'
+import { ROOM } from './placement'
 import Recording from './Recording'
 import { Btn, ConfirmBtn } from './ui'
 import type { Engine } from './useEngine'
@@ -10,10 +13,23 @@ import type { Engine } from './useEngine'
 // MeasureTool.h) and keeps the files; measure.ts does the calculations. What is
 // made of a measurement is chosen in the view EQ.
 
+// What a stored measurement says about the room.
+function Sounds({ e, item, onClose }: { e: Engine; item: Item; onClose: () => void }) {
+  const { lib } = e, { name, info } = item, [shots, setShots] = useState<Shot[] | null>(null), times = useReverb(shots), other = Object.values(lib.stands)[0]?.room
+  // Without a drawing nothing is stored, or the assumed room would become yours.
+  const [tried, setTried] = useState<Stand['things']>(), known = lib.stands[info.output] ?? lib.stands[''] ?? (other && { room: other, place: null, trials: [] }), stand: Stand = known ?? { room: ROOM, place: null, trials: [], things: tried }, { idea } = useIdea(stand.room)
+  useEffect(() => { let on = true; lib.shotsOf(name).then((x) => on && setShots(Object.values(x)), () => on && onClose()); return () => { on = false } }, [name])
+  return (<>
+    <div className="tools head"><h2>{name}: furniture</h2><span className="acts"><Btn onClick={onClose}>Close</Btn></span></div>
+    {!known && <div className="note">The size of your room is not known, so this is for 5 × 4 m. <Btn look="small" onClick={() => lib.setGuide({ step: 0 })}>Draw the room</Btn></div>}
+    <section className="panel settings measure" aria-label="Furniture">{times ? <Furniture times={times} of={`${name} ${info.date}`} stand={{ ...stand, place: stand.place ?? idea }} put={(things) => (known ? lib.setStand(info.output, { ...stand, things }) : setTried(things))} /> : <p role="status">Calculating…</p>}</section>
+  </>)
+}
+
 export default function MeasureView({ e }: { e: Engine }) {
   const { lib } = e
   // The measurement that is open. It becomes a file with its first position.
-  const [name, setName] = useState<string | null>(null)
+  const [name, setName] = useState<string | null>(null), [room, setRoom] = useState<string | null>(null), about = lib.items.find((i) => i.name === room)
   const device = e.devices.find((d) => d.uid === e.output)?.name ?? 'Loudspeakers'
   // Another pair of the same interface is another pair of loudspeakers.
   const here = e.output && e.pair > 1 ? `${e.output}#${e.pair}` : e.output
@@ -31,6 +47,7 @@ export default function MeasureView({ e }: { e: Engine }) {
   const used = (i: Item) => [by(e.activePreset, i) && 'loudspeaker', by(e.room.label, i) && 'room'].filter(Boolean).join(' and ')
   if (lib.guide) return <Assistant e={e} here={here} device={device} onUse={use} />
   if (name !== null) return <Recording e={e} here={here} device={device} name={name} setName={setName} onUse={use} />
+  if (about) return <Sounds e={e} item={about} onClose={() => setRoom(null)} />
   return (<>
     <div className="tools">
       <h2>Your measurements</h2><span className="grow" />
@@ -49,6 +66,7 @@ export default function MeasureView({ e }: { e: Engine }) {
           <div className="acts">
             <Btn disabled={!i.info.places.length || e.switching} onClick={() => use(i.name)} title="Correct loudspeaker and room with it. Each can also have its own, in EQ">Use</Btn>
             <Btn onClick={() => setName(i.name)} title="Look at it, rename it, or measure more positions">Open</Btn>
+            <Btn disabled={!i.info.places.length} onClick={() => setRoom(i.name)} title="How long the room goes on sounding, and which furniture helps">Furniture</Btn>
             {local && <Btn look="plain" onClick={() => lib.show(i.name)} title="To copy or back up the file">Show in Finder</Btn>}
             <ConfirmBtn look="plain" label={`Delete ${i.name}`} onConfirm={() => lib.remove(i.name)}>Delete</ConfirmBtn>
           </div>

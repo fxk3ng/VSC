@@ -3,6 +3,7 @@ import type { Shot, Target } from './measure'
 import { FAILED, NO_ANSWER } from './api'
 import { oldMeasurements } from './oldStore'
 import { BASS, Place, ROOM, Room, Trial } from './placement'
+import { Amounts, BANDS, THINGS } from './reverb'
 import { cornersOf, sound } from './roomShape'
 import { NAMES, Role } from './speakerSetup'
 
@@ -46,16 +47,20 @@ export const infoFrom = (x: any): Info => ({
   who: Array.isArray(x?.who) && x.who.length <= 16 && x.who.every((w: any) => typeof w?.role === 'string' && w.role in NAMES && w.channel > 0) ? x.who.map((w: any): Who => ({ role: w.role, channel: +w.channel })) : [],
 })
 // The room of an output, where things stand in it, and what was measured at the seat. Last one: how they stand now.
-export type Stand = { room: Room; place: Place | null; trials: Trial[] }
+// things: furniture that is being tried out, for the measurement `of`; without it, what is proposed.
+export type Stand = { room: Room; place: Place | null; trials: Trial[]; things?: { of: string; a: Amounts } }
 const PLACE: Place = { wall: 0, left: 0, base: 0, seat: 0, high: 0, ear: 0 }
 const roomFrom = (x: any): Room => {
   const r = { ...like(x, ROOM), corners: Array.isArray(x?.corners) && x.corners.length && sound(x.corners) ? x.corners : [] }, c = cornersOf(r)
   return { ...r, width: Math.max(...c.map((p) => p[0])), length: Math.max(...c.map((p) => p[1])) }
 }
+const amountsFrom = (x: any): Amounts => Object.fromEntries(THINGS.flatMap((q) => (x?.[q.kind] > 0 && x[q.kind] <= q.most ? [[q.kind, x[q.kind]]] : [])))
 export const standFrom = (x: any): Stand => ({
   room: roomFrom(x?.room), place: x?.place?.base > 0 && x.place.seat > 0 ? like(x.place, PLACE) : null,
   trials: (Array.isArray(x?.trials) ? x.trials : []).filter((t: any) => t?.place?.base > 0 && t.place.seat > 0 && Array.isArray(t.bass) && t.bass.length === 3 && t.bass.every((c: any) => Array.isArray(c) && c.length === BASS.length && c.every(Number.isFinite)))
-    .map((t: any): Trial => ({ ...like(t, { date: '', mic: '', later: 0, louder: 0 }), place: like(t.place, PLACE), bass: t.bass, early: (Array.isArray(t.early) ? t.early : []).filter((v: any) => [v?.side, v?.ms, v?.db].every(Number.isFinite)) })),
+    .map((t: any): Trial => ({ ...like(t, { date: '', mic: '', later: 0, louder: 0 }), place: like(t.place, PLACE), bass: t.bass, early: (Array.isArray(t.early) ? t.early : []).filter((v: any) => [v?.side, v?.ms, v?.db].every(Number.isFinite)),
+      ...(Array.isArray(t.rt) && t.rt.length === BANDS.length && t.rt.every((v: any) => v >= 0 && v < 20) && { rt: t.rt }) })),
+  ...(typeof x?.things?.of === 'string' && { things: { of: x.things.of, a: amountsFrom(x.things.a) } }),
 })
 const curvesFrom = (x: any): Curve[] => (Array.isArray(x) ? x : []).filter((c) => typeof c?.id === 'string' && typeof c.name === 'string' && Number.isFinite(c.target?.slope) && Number.isFinite(c.target?.bass))
 

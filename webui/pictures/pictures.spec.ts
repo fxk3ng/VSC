@@ -33,6 +33,9 @@ test('pictures', async ({ page }) => {
     await page.getByRole('button', { name: 'Close' }).click()
     await s.view('EQ'); await page.getByRole('tab', { name: 'Measurement' }).click()
     await page.getByRole('button', { name: /^Desk speakers/ }).click(); await page.getByRole('button', { name: 'Warm', exact: true }).click(); await page.waitForTimeout(600); await shoot('measurement', 870)
+    // The same loudspeakers in a room with hardly anything in it.
+    await s.send('/api/measurements/file?name=Living%20room', measurement([0.9, 0.9, 0.9, 0.9, 0.84, 0.9], 0.6)); await page.reload()
+    await s.view('Measure'); await page.getByRole('group', { name: 'Living room' }).getByRole('button', { name: 'Furniture' }).click(); await page.getByRole('status').filter({ hasText: 'about' }).waitFor(); await shoot('furniture', 1010)
     expect(errors).toEqual([])
   } finally { await s.close() }
 })

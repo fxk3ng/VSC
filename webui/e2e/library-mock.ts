@@ -1,4 +1,6 @@
 import type { Route } from '@playwright/test'
+import { infoFrom, pack } from '../src/library'
+import type { Shot } from '../src/measure'
 
 // The library of measurements as the engine keeps it, in memory: name -> file.
 export type Files = Map<string, Buffer>
@@ -26,3 +28,5 @@ export function library(files: Files, state: { curves: any[]; rooms?: Record<str
     return json({ name })
   }
 }
+// A file with these shots, all of them at the centre: left, right.
+export const measurement = (shots: Shot[], info: object = {}) => Buffer.from(pack(infoFrom({ date: '2026-12-20T19:30:00.000Z', loudspeaker: 'Desk speakers', output: 'mon', places: ['0,0'], ...info }), Object.fromEntries(shots.map((s, i) => [`0,0:${i}`, s]))))

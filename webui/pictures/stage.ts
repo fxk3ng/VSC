@@ -73,9 +73,9 @@ export async function stage(page: Page) {
 }
 
 // Two loudspeakers in a calculated room, "measured" at three places, as a file of VSC.
-export function measurement(): Uint8Array {
+export function measurement(walls = [0.8, 0.75, 0.8, 0.78, 0.6, 0.7], until = 0.4): Uint8Array {
   const s: Sweep = { inRate: 48000, ratio: 1, f1: 15, f2: 22000, seconds: 1.5, levelDb: -20, thenAt: 1.8 }, places = ['0,0', '-15,0', '15,0']
   const at: Place = { wall: 90, left: 110, base: 170, seat: 160, high: 110, ear: 118 }, room = { ...ROOM, length: 520, width: 410 }
-  const shots = Object.fromEntries(places.flatMap((p) => { const x = +p.split(',')[0]; return deconvolve(recordRoom(s, room, { ...at, left: at.left - x }, { until: 0.4, noise: 1e-5, walls: [0.8, 0.75, 0.8, 0.78, 0.6, 0.7], low: 45 } as any), s).map((shot, ch) => [`${p}:${ch}`, shot]) }))
+  const shots = Object.fromEntries(places.flatMap((p) => { const x = +p.split(',')[0]; return deconvolve(recordRoom(s, room, { ...at, left: at.left - x }, { until, noise: 1e-5, walls, low: 45 } as any), s).map((shot, ch) => [`${p}:${ch}`, shot]) }))
   return pack(infoFrom({ date: '2026-12-20T18:30:00Z', loudspeaker: 'Desk speakers', output: 'desk', mic: 'Measurement microphone', cols: 3, rows: 1, step: 15, places }), shots)
 }

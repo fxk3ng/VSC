@@ -8,7 +8,7 @@ if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "14.4" CACHE STRING "Minimum macOS version" FORCE)
 endif()
 
-project(VSCEngine VERSION 1.1.0 LANGUAGES C CXX OBJC OBJCXX)
+project(VSCEngine VERSION 1.2.0 LANGUAGES C CXX OBJC OBJCXX)
 
 # ---- License: this engine is AGPLv3 (JUCE used under its AGPLv3 option). ----
 

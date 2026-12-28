@@ -1,10 +1,12 @@
 import type React from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { hzText } from './EqPlot'
+import Furniture from './Furniture'
 import type { Stand } from './library'
 import { COLORS, LevelPlot } from './MeasurePlots'
 import { angle, atAll, BASS, calibrate, explain, Fit, Found, holes, LIMIT, listen, Move, Place, propose, Room, ROOM, roughly, SOUND, suggest, Surface, Trial, uneven } from './placement'
 import Recording, { canPlay, MicRow, OutputRow, Running, trouble, Troubles } from './Recording'
+import { reverb } from './reverb'
 import RoomPlan, { SidePlan } from './RoomPlan'
 import { cornersOf, fits, gaps, mirrored, sees, Shape, shaped, shapeOf, spots, turned } from './roomShape'
 import { useSweeps } from './sweeps'
@@ -12,10 +14,10 @@ import { Btn, Choice, ConfirmBtn, NumField } from './ui'
 import type { Engine } from './useEngine'
 
 // From the empty room to the finished measurement: where loudspeakers and seat
-// should stand, a look at what the room does there, what to move, and then the
-// measurement at several positions. All calculations are in placement.ts.
+// should stand, a look at what the room does there, what to move, which furniture
+// helps, and then the measurement at several positions. All calculations are in placement.ts.
 
-const STEPS = ['Room', 'Microphone', 'Check', 'Measure']
+const STEPS = ['Room', 'Microphone', 'Check', 'Furniture', 'Measure']
 const EVEN = 3                                               // dB; the best places in calculated rooms have about 2.7
 const BELIEVED = 0.3                                         // below, the calculated room has nothing to do with the real one
 const SMALL = 120                                            // Hz: loudspeakers that begin here leave no bass to the room
@@ -76,7 +78,7 @@ function useAdvice(room: Room, trials: Trial[], on: boolean): Advice | null {
 }
 
 // The proposal for a room. Until it is there: a triangle at the widest wall.
-function useIdea(room: Room): { idea: Place; busy: boolean } {
+export function useIdea(room: Room): { idea: Place; busy: boolean } {
   const key = JSON.stringify([cornersOf(room), room.height, room.depth, room.desk]), [a, setA] = useState<{ key: string; place: Place } | null>(null)
   useEffect(() => { if (a?.key === key) return; const t = window.setTimeout(() => setA({ key, place: propose(room) }), 150); return () => window.clearTimeout(t) }, [key])
   return a?.key === key ? { idea: a.place, busy: false } : { idea: a && fits(room, a.place) ? a.place : roughly(room), busy: true }
@@ -97,13 +99,13 @@ export default function Assistant({ e, here, device, onUse }: { e: Engine; here:
   // Another outline: places that still fit are kept. At another wall nothing that was measured is worth anything.
   const outline = (r: Room, other: boolean) => { begin(); put({ room: r, place: stand.place && !other && fits(r, stand.place) ? stand.place : null, trials: other ? [] : trials }) }
   const shape = shapeOf(room), ok = fits(room, place)
-  const ready = canPlay(e) && !!sw.mic, may = [true, ok, ok && ready, ok && ready]
+  const ready = canPlay(e) && !!sw.mic, may = [true, ok, ok && ready, ok, ok && ready]
 
-  const look = (at: Place) => sw.session(async () => {
+  const look = (at: Place, then = 2) => sw.session(async () => {
     const shots = await sw.measure([0, 1], 'At your seat: first the left, then the right loudspeaker. Please be quiet')
-    const t = listen(shots, at, sw.mic?.name ?? '', sw.s.cal?.db)
+    const t: Trial = { ...listen(shots, at, sw.mic?.name ?? '', sw.s.cal?.db), rt: reverb(shots) }
     lib.setStand(here, { ...stand, place: at, trials: [...trials, t].slice(-12) })
-    lib.setGuide({ step: 2, shots: { '0,0:0': shots[0], '0,0:1': shots[1] } })
+    lib.setGuide({ step: then, shots: { '0,0:0': shots[0], '0,0:1': shots[1] } })
   })
   const moved = !!now && !same(now.place, place)
   const next = (n: number, text: string, go = true) => <Btn className={go ? 'go' : ''} disabled={!may[n] || busy} onClick={() => to(n)}>{text}</Btn>
@@ -111,10 +113,10 @@ export default function Assistant({ e, here, device, onUse }: { e: Engine; here:
   return (<>
     <div className="tools head">
       <h2>Setup assistant</h2>
-      <nav className="steps-bar" aria-label="Steps">{STEPS.map((t, i) => <button key={t} type="button" className="tab" aria-current={i === step ? 'step' : undefined} disabled={busy || !may[i] || (i === 3 && !trials.length)} onClick={() => to(i)}>{i + 1} {t}</button>)}</nav>
+      <nav className="steps-bar" aria-label="Steps">{STEPS.map((t, i) => <button key={t} type="button" className="tab" aria-current={i === step ? 'step' : undefined} disabled={busy || !may[i] || (i > 2 && !trials.length)} onClick={() => to(i)}>{i + 1} {t}</button>)}</nav>
       <span className="acts"><Btn disabled={busy} onClick={() => lib.setGuide(null)} title="Everything you entered is kept">Close</Btn></span>
     </div>
-    {step === 3 ? <Recording e={e} here={here} device={device} name={guide.name ?? lib.free(e.pair > 1 ? `${device} ${e.pair}-${e.pair + 1}` : device)} setName={(name) => lib.setGuide({ step: 3, shots: guide.shots, name: name ?? undefined })} onUse={onUse} first={moved ? undefined : guide.shots} /> : <>
+    {step === 4 ? <Recording e={e} here={here} device={device} name={guide.name ?? lib.free(e.pair > 1 ? `${device} ${e.pair}-${e.pair + 1}` : device)} setName={(name) => lib.setGuide({ step: 4, shots: guide.shots, name: name ?? undefined })} onUse={onUse} first={moved ? undefined : guide.shots} /> : <>
       <Troubles sw={sw} lib={lib} />
       <section className="panel settings measure" aria-label={STEPS[step]}>
         {step === 0 && <div className="room">
@@ -167,6 +169,15 @@ export default function Assistant({ e, here, device, onUse }: { e: Engine; here:
             <div className="line"><Btn className="go" disabled={!ready || !ok} onClick={() => look(place)}>Measure here</Btn>{!ready && <><span className="warn">{canPlay(e) ? 'No microphone is chosen.' : 'VSC does not play on loudspeakers at the moment.'}</span><Btn onClick={() => to(1)}>Microphone</Btn></>}</div>
           </Row>
           : <Result room={room} stand={stand} now={now} advice={advice} shots={guide.shots} onTry={(p) => lib.setGuide({ ...guide, plan: p })} onAgain={() => look(place)} ready={ready} onNext={() => to(3)} onForget={() => { put({ place, trials: [] }); lib.setGuide({ step: 2 }) }} />)}
+
+        {step === 3 && (busy ? <Row title="Listening"><Running sw={sw} /></Row>
+          : !now?.rt || moved ? <Row title="At your seat">
+            <p className="do">{moved ? 'Something was moved: measure again' : 'Measure at your seat once more'}</p>{!moved && <p>The last check did not look at the reverberation yet.</p>}
+            <div className="line"><Btn className="go" disabled={!ready || !ok} onClick={() => look(place, 3)}>Measure here</Btn>{!ready && <Btn onClick={() => to(1)}>Microphone</Btn>}</div>
+          </Row>
+          : <Furniture times={now.rt} of={now.date} before={trials[trials.length - 2]?.rt} stand={{ ...stand, place }} put={(things) => put({ things })} bounce={explain(room, now).flatMap((f) => (f.from ? [f.from.surface] : []))}>
+            <div className="line">{next(4, 'Next: measure around the seat')}<Btn disabled={!ready} title="When something has changed in the room" onClick={() => look(place, 3)}>Measure again</Btn></div>
+          </Furniture>)}
       </section>
     </>}
   </>)
@@ -193,7 +204,7 @@ function Result({ room, stand, now, advice, shots, ready, onTry, onAgain, onNext
                 : !moves.length ? <p>{score(now) < EVEN ? 'This is a good place.' : 'Nothing better within reach, but the bass still has holes. Can things move further? Allow it under Room.'}</p>
                   : <ul className="moves">{moves.map((m, i) => <li key={m.what}><span><b>{describe(now.place, m.place)}.</b> <span className="dim">Unevenness {m.before.toFixed(1)} → about {m.after.toFixed(1)} dB</span></span><Btn className={i ? '' : 'go'} onClick={() => onTry(m.place)}>Try this</Btn></li>)}</ul>}
             {best !== now && !small && <p className="line">Try {trials.indexOf(best) + 1} had the most even bass so far. <Btn onClick={() => onTry(best.place)}>Go back there</Btn></p>}
-            <div className="line"><Btn className={moves.length ? '' : 'go'} disabled={!ready} onClick={onNext}>Keep this, measure around the seat</Btn><Btn disabled={!ready} onClick={onAgain}>Check again</Btn></div>
+            <div className="line"><Btn className={moves.length ? '' : 'go'} disabled={!ready} onClick={onNext}>Keep this, next: furniture</Btn><Btn disabled={!ready} onClick={onAgain}>Check again</Btn></div>
           </>}
         </div>
       </div>

@@ -158,7 +158,8 @@ test('from the room to the finished measurement, with a move that helps', async 
   await expect(page.getByText(/^Better: /)).toBeVisible({ timeout: 20_000 })
 
   // The positions: the first one is there already, the others are checked by which loudspeaker arrives first.
-  await button(page, 'Keep this, measure around the seat').click()
+  await button(page, 'Keep this, next: furniture').click()
+  await expect(page.getByText(/^0\.\d\d s: /)).toBeVisible(); await button(page, 'Next: measure around the seat').click()
   const spot = (n: number) => page.getByRole('group', { name: 'Positions' }).getByRole('button', { name: new RegExp(`^Position ${n}\\b`) })
   await expect(spot(1)).toHaveAccessibleName('Position 1, measured')
   await expect.poll(() => [...files.keys()]).toEqual(['Desk speakers']); await expect(page.getByRole('alert')).toHaveCount(0)

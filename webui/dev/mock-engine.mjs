@@ -23,7 +23,7 @@ routing.inputs[2].gain = 0.5
 let routingIn = { master: 1, inputs: strips(1), outputs: strips(16), matrix: matrix(1, 16, (i, o) => o < 2), numInputs: 1, numOutputs: 16 }
 let mic = { on: false }
 let monitor = { mono: false, dim: false, mute: false }
-let settings = { remote: false, ip: '192.0.2.10', port, urls: [], local: true, notice: '', version: '1.1.0', autoProfiles: true,
+let settings = { remote: false, ip: '192.0.2.10', port, urls: [], local: true, notice: '', version: '1.2.0', autoProfiles: true,
   ducking: { enabled: true, db: 12, attackMs: 80, releaseMs: 400, triggers: ['us.zoom.xos'], exempt: ['org.whispersystems.signal-desktop'] } }
 let audio = { sampleRate: 96000, bufferSize: 256, sampleRates: [44100, 48000, 88200, 96000], bufferSizes: [64, 128, 256, 512, 1024] }
 let feedback = { enabled: true, active: false, frequency: 0, reductionDb: 0 }

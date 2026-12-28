@@ -1,11 +1,12 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { Place, Room } from './placement'
+import type { Spot } from './reverb'
 import { cornersOf, fits, gaps, LIMITS, Moved, pushed, resized, Wall, walls } from './roomShape'
 
 // The room from above, to scale, the wall behind the loudspeakers at the top. With `edit` every
 // measure is a field in the drawing, and walls, loudspeakers and seat can be dragged.
-// ghost: the same things in another place, dashed. marks: where sound bounces, in cm.
+// ghost: the same things in another place, dashed. marks: where sound bounces, in cm. furniture: what is being tried out.
 export type Edit = { room: (x: Moved, from: { room: Room; place: Place }) => void; place: (p: Place) => void; begin: () => void }
 
 // Nothing changes while typing: "52" on the way to "520" would be another room.
@@ -33,7 +34,7 @@ function spread(chips: Chip[], right: number, bottom: number) {
 }
 const names = (w: Wall, rect: boolean) => (rect ? (w.across ? 'Width' : 'Length') : `Wall ${w.i + 1}`)
 
-export default function RoomPlan({ room, place, ghost, marks = [], edit, name = 'The room from above' }: { room: Room; place: Place; ghost?: Place | null; marks?: { x: number; y: number; n: number }[]; edit?: Edit; name?: string }) {
+export default function RoomPlan({ room, place, ghost, marks = [], furniture = [], edit, name = 'The room from above' }: { room: Room; place: Place; ghost?: Place | null; marks?: { x: number; y: number; n: number }[]; furniture?: Spot[]; edit?: Edit; name?: string }) {
   const box = useRef<HTMLDivElement>(null), svg = useRef<SVGSVGElement>(null), [wide, setWide] = useState(edit ? 560 : 340)
   useLayoutEffect(() => { const el = box.current!, look = () => setWide(Math.max(260, el.clientWidth)); look(); const o = new ResizeObserver(look); o.observe(el); return () => o.disconnect() }, [])
   // The scale is kept while something is dragged, so nothing else moves.
@@ -122,6 +123,7 @@ export default function RoomPlan({ room, place, ghost, marks = [], edit, name = 
           <path d={line} fill="#0c0d0e" stroke="#7d838a" strokeWidth={4} strokeLinejoin="round" />
           {edit && walls(room).filter((x) => x.straight).map((x) => <path key={x.i} d={`M${X(x.a[0])} ${Y(x.a[1])}L${X(x.b[0])} ${Y(x.b[1])}`} {...grab(x.i)} className={`grab wall ${x.across ? 'ns' : 'ew'}`} stroke="transparent" strokeWidth={18} />)}
           {room.desk && ok && <rect x={X(place.left - Math.min(25, g.left - 2))} y={Y(place.wall - Math.min(room.depth + 5, g.front - 2))} width={(place.base + 2 * Math.min(25, g.left - 2, g.right - 2)) * k} height={Math.max(40, Math.min(80 + 5, place.seat - 10 + room.depth)) * k} rx={3} fill="#1b1d20" stroke="#3a3e43" pointerEvents="none" />}
+          {furniture.map((q, i) => <rect key={i} x={X(q.x - q.w / 2)} y={Y(q.y - q.h / 2)} width={q.w * k} height={q.h * k} rx={q.kind === 'sofa' ? 6 : 2} fill={q.kind === 'rug' ? '#24272a' : '#5d4a1c'} stroke="#ffc53d" strokeWidth={1.5} strokeDasharray={q.kind === 'curtain' ? '5 3' : undefined} />)}
           {ghost && things(ghost, true)}{things(place, false)}
           {ok && <g pointerEvents="none">
             <Dim d={`M${beside} ${Y(place.wall - g.front) + 3}V${Y(place.wall)}`} /><path d={`M${beside - 5} ${Y(place.wall)}h10`} stroke="#a3a8ae" />

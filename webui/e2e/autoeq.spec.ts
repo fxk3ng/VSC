@@ -86,13 +86,17 @@ test.describe('AutoEq headphone catalog', () => {
 
   test('own presets: saved under a name, loaded with one click, changed, replaced, deleted only after asking', async ({ page }) => {
     const calls: any[] = []
-    let presets = ['Bass', 'Flat']
+    let presets = ['Bass', 'Flat'], inUse = ''
     await mockApi(page, calls)
+    // The page asks every 1.5 s what is in use, and like the engine this has to know it.
+    await page.route('**/api/output-profile', (r) => r.fulfill({ json: { preset: inUse } }))
+    await page.route('**/api/eq', (r) => { if (r.request().method() === 'POST') inUse = r.request().postDataJSON().label ?? inUse; return r.fallback() })
     await page.route('**/api/presets**', (r) => r.fulfill({ json: { presets } }))
     await page.route('**/api/presets/*', (r) => {
       const what = r.request().url().split('/').pop(), body = r.request().postDataJSON()
       calls.push({ what, ...body })
       if (what === 'delete') presets = presets.filter((p) => p !== body.name)
+      if (what === 'load') inUse = body.name
       if (what === 'save') presets = [...new Set([...presets, body.name])].sort()
       return r.fulfill({ json: { presets, eq: { global: [{ enabled: true, type: 0, frequency: 700, gainDb: 2, q: 1 }], channels: [[], []], numChannels: 2 } } })
     })
@@ -121,6 +125,7 @@ test.describe('AutoEq headphone catalog', () => {
     await page.getByRole('button', { name: 'Save as preset' }).click()
     const box = page.getByRole('dialog', { name: 'Save as preset' })
     await expect(box.getByLabel('Preset name')).toHaveValue('Flat'); await expect(box).toContainText('“Flat” exists and will be replaced')
+    await page.waitForTimeout(2000)                                                                  // it must still be there after the page has asked
     await box.getByRole('button', { name: 'Replace' }).click()
     await expect(box).toHaveCount(0); await expect(page.getByRole('status').filter({ hasText: 'Saved as Flat' })).toHaveCount(1)
     await expect(chain).not.toContainText('changed')

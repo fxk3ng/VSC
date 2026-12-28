@@ -75,6 +75,13 @@ rectangle; `roomModes.ts` finds the resonances of any outline and is checked aga
 the room and lets the user change it. The tests calculate rooms in another way (`webui/e2e/room.ts`: image sources for rectangles,
 `webui/e2e/waves.ts`: finite differences in time for any outline), so that a mistake in one does not hide in the other.
 
+`webui/src/reverb.ts` calculates reverberation times from the same impulse responses (`reverb()`), what furniture changes
+(`withThings()`), a proposal (`propose()`) and where it goes (`spotsOf()`); `Furniture.tsx` shows it. The times of a check are kept in
+its trial (`rt`), and the amounts that are being tried out in the room (`things`, with the measurement they belong to). Where the numbers
+come from: limits from EBU Tech 3276; 10 cm mineral wool from a laboratory report by Rockwool (ISO 354, RW3); rug, curtain, seats and
+thin wood from the tables of Sengpiel and pyroomacoustics; bookshelf from two tables on the web that name no source, the lower value of each octave.
+`furniture.spec.ts` checks it with decays of a known length and with the mirror-image room.
+
 The input path writes to VSC's output channels; the loopback makes them appear on
 VSC's input, where a DAW captures them. By default the mic is injected onto **VSC
 3/4** — recordable but *not* monitored by the output path (which defaults to VSC
@@ -156,7 +163,7 @@ and permissions survive updates.
 `App.tsx` is the frame, `Crash.tsx` keeps a mistake in one view from taking the others along. `useEngine.ts` holds the state and what is open, with `useDevices.ts`, `useApps.ts`, `usePlugins.ts` and `useStages.ts` for
 their parts, and `useSteps.ts` for undo. All requests go through `api.ts`. Views: `EqView.tsx`
 (signal chain from `Chain.tsx`; below it `Editor.tsx`, `Measured.tsx`, `ModelSearch.tsx`, `PresetList.tsx` or `OutputOf.tsx`), `RoutingView.tsx`,
-`SignalRouting.tsx` (Routing with more than left and right), `SpeakersView.tsx` (with `speakerSetup.ts`; from a measurement `SystemSetup.tsx` with `bass.ts`), `AppsView.tsx`, `MicView.tsx`, `MeasureView.tsx` (from there `Assistant.tsx` and `Recording.tsx`); `PluginPanel.tsx` is used in the EQ and the microphone view. Rules, checked in `webui/e2e/clarity.spec.ts`:
+`SignalRouting.tsx` (Routing with more than left and right), `SpeakersView.tsx` (with `speakerSetup.ts`; from a measurement `SystemSetup.tsx` with `bass.ts`), `AppsView.tsx`, `MicView.tsx`, `MeasureView.tsx` (from there `Assistant.tsx`, `Recording.tsx` and `Furniture.tsx`); `PluginPanel.tsx` is used in the EQ and the microphone view. Rules, checked in `webui/e2e/clarity.spec.ts`:
 
 - Blue is only for what is on. A view, a tab or a card that is open is marked in white; the one next step is a white button.
 - Nothing moves under the pointer: no state changes the weight of a label, and buttons are disabled instead of hidden.

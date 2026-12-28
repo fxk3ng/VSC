@@ -60,7 +60,8 @@ own device, channels and sound, and one button switches between them.
 </table>
 
 **📐 A good place for loudspeakers and seat.** Draw your room, and VSC proposes where everything goes. After a measurement it
-shows missing bass and strong reflections, and says what to move and how far.
+shows missing bass and strong reflections, and says what to move and how far. It also measures the reverberation time and proposes
+furniture against it: how much rug, curtain or bookshelf, where, and what that will change.
 
 **🎤 Measuring and correcting.** With a microphone, at up to 25 positions: one stage corrects the loudspeaker, another one the
 room. Compare flat, neutral, warm and your own curves, all equally loud. About 1,100 loudspeakers also have ready-made
@@ -74,6 +75,12 @@ corrections from [Spinorama](https://www.spinorama.org).
   <tr>
     <td align="center"><sub>Your room, any shape, with a proposal</sub></td>
     <td align="center"><sub>Measured, corrected, and compared by ear</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/images/furniture.png" alt="Reverberation time before and after, the room from above with rug, curtain and absorbers, and the amount of each"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><sub>How long the room goes on sounding, and what a rug or a curtain would change</sub></td>
   </tr>
 </table>
 
