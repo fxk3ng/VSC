@@ -8,7 +8,7 @@ if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "14.4" CACHE STRING "Minimum macOS version" FORCE)
 endif()
 
-project(VSCEngine VERSION 1.0.0 LANGUAGES C CXX OBJC OBJCXX)
+project(VSCEngine VERSION 1.1.0 LANGUAGES C CXX OBJC OBJCXX)
 
 # ---- License: this engine is AGPLv3 (JUCE used under its AGPLv3 option). ----
 
@@ -98,12 +98,17 @@ target_sources(VSCEngine PRIVATE
     Source/MultiBandEq.cpp
     Source/SpectrumAnalyzer.cpp
     Source/ControlServer.cpp
+    Source/ControlJson.cpp
+    Source/ControlSound.cpp
+    Source/ControlSpeakers.cpp
+    Source/ControlApps.cpp
+    Source/ControlMeasure.cpp
     Source/ProcessTapManager.mm    # per-app mixer (CoreAudio process taps, ObjC++)
     Source/MediaControl.mm         # per-app transport (AppleScript / media keys, ObjC++)
     Source/NowPlaying.mm           # track metadata from player apps (AppleScript, ObjC++)
 )
 
-# Both .mm files use AppKit (NSRunningApplication/NSImage, NSAppleScript); compile as ARC.
+# Objective-C++ with ARC. (AudioUnits.mm manages its memory itself.)
 set_source_files_properties(Source/ProcessTapManager.mm Source/MediaControl.mm Source/NowPlaying.mm Source/Permissions.mm Source/BrowserSetup.mm
                             PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 
@@ -154,7 +159,7 @@ set(VSC_WEBUI_DIST "${CMAKE_CURRENT_SOURCE_DIR}/../webui/dist")
 # final post-build (it beats even a DEFERred POST_BUILD), so signing as a POST_BUILD
 # on VSCEngine leaves those unsealed ("a sealed resource is missing or invalid").
 # A separate ALL target that depends on VSCEngine is guaranteed to run last.
-set(VSC_AUDIO_CAPTURE_MSG "VSC records other apps audio to show and control a per-application mixer.")
+set(VSC_AUDIO_CAPTURE_MSG "VSC reads the sound of other apps to show their level and to set their volume.")
 # Helper that gives the Mac its own output back when the engine is gone.
 add_executable(vsc-output-guard Source/OutputGuardMain.cpp Source/CoreAudioUtil.cpp)
 target_link_libraries(vsc-output-guard PRIVATE "-framework CoreAudio" "-framework CoreFoundation")
@@ -204,7 +209,7 @@ add_dependencies(VSCEngineFinalize VSCEngine vsc-output-guard vsc-plugin-check)
 option(VSC_BUILD_TESTS "Build the offline engine tests" ON)
 if(VSC_BUILD_TESTS)
     enable_testing()
-    add_executable(vsc_dsp_tests tests/dsp_tests.cpp Source/MultiBandEq.cpp Source/Upmix.cpp Source/ClockLock.cpp Source/CoreAudioUtil.cpp)
+    add_executable(vsc_dsp_tests tests/dsp_tests.cpp Source/MultiBandEq.cpp Source/SpectrumAnalyzer.cpp Source/Upmix.cpp Source/ClockLock.cpp Source/CoreAudioUtil.cpp)
     target_compile_definitions(vsc_dsp_tests PRIVATE JUCE_STANDALONE_APPLICATION=1 JUCE_USE_CURL=0)
     target_link_libraries(vsc_dsp_tests PRIVATE "-framework CoreAudio" juce::juce_dsp juce::juce_recommended_warning_flags)
     add_test(NAME dsp COMMAND vsc_dsp_tests)

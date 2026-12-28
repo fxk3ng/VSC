@@ -44,7 +44,7 @@ export default function ModelSearch({ e }: { e: Engine }) {
       {found.length > MAX_MODELS && <li className="item dim">{found.length - MAX_MODELS} more, please refine the search</li>}
     </ul>
     <div className="line">
-      <span className="dim grow" role="status">{phones ? e.updateMsg || `${e.catalog.count ?? e.catalog.models.length} profiles, ${e.catalog.generatedAt}`
+      <span className="dim grow" role="status">{phones ? e.updateMsg || (e.catalogMissing ? 'The list is not there. “Update list” gets it from GitHub.' : missing ? 'Loading the list…' : `${e.catalog.models.length} corrections, ${e.catalog.generatedAt}`)
         : e.speakerMsg || (missing ? '' : `${e.speakers.models.length} loudspeakers, ${e.speakers.generatedAt}`)}</span>
       {(phones || !missing) && <Btn look="small" onClick={phones ? e.doUpdateCatalog : e.loadSpeakers} disabled={phones ? e.updating : e.speakerBusy} title="Download the list again from GitHub">Update list</Btn>}
     </div>

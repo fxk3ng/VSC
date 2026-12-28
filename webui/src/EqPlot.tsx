@@ -161,6 +161,7 @@ export default memo(function EqPlot({ bands, fs, side, bypass, signal, curves, r
     act[e.key]()
   }
 
+  const dropped = () => { drag.current = null; setRange(need) }
   const step = range / 2
   return (
     <div className={`plot ${bypass ? 'bypassed' : ''}`} ref={box}>
@@ -196,13 +197,13 @@ export default memo(function EqPlot({ bands, fs, side, bypass, signal, curves, r
               tabIndex={0} role="slider" aria-label={`Band ${i + 1}, ${TYPE_LABEL[b.type]}`} aria-valuemin={-24} aria-valuemax={24} aria-valuenow={gain}
               aria-valuetext={`${hzText(b.frequency)}, ${dbText(gain)} dB, Q ${b.q.toFixed(2)}`}
               onFocus={() => onSelect(b.id)} onKeyDown={(e) => key(e, b)}
-              onPointerDown={(e) => { drag.current = b.id; onSelect(b.id); e.currentTarget.setPointerCapture(e.pointerId) }}
+              onPointerDown={(e) => { if (e.button) return; drag.current = b.id; onSelect(b.id); e.currentTarget.setPointerCapture(e.pointerId) }}
               onPointerMove={(e) => {
                 if (drag.current !== b.id) return
                 const p = at(e)
                 onChange(b.id, HAS_GAIN[b.type] ? { frequency: p.f, gainDb: p.db } : { frequency: p.f })
               }}
-              onPointerUp={() => { drag.current = null; setRange(need) }} onPointerCancel={() => { drag.current = null }}>
+              onPointerUp={dropped} onPointerCancel={dropped}>
               <circle r={sel ? 13 : 11} />
               <text y={4.5} textAnchor="middle">{i + 1}</text>
             </g>

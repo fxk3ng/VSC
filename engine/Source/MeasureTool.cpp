@@ -112,7 +112,7 @@ juce::String MeasureTool::start (const Request& r, double outRate, int outChanne
         active.store (true);
         startTimer (40);
     });
-    return ran ? err : juce::String ("Shutting down");
+    return ran ? err : juce::String ("VSC is quitting.");
 }
 
 void MeasureTool::cancel()

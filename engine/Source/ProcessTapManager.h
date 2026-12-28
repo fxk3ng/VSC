@@ -45,8 +45,7 @@ public:
         static constexpr double keepSeconds = 600;       // how long that moment lasts
     };
 
-    void refresh();                       // no-op; enumeration runs on a worker
-    std::vector<App> getApps();
+    std::vector<App> getApps();           // found by a thread of its own
     std::string getIcon (uint32_t id);    // PNG, empty if there is none
     void setGain (uint32_t id, float gain);
 

@@ -60,8 +60,8 @@ public:
     PluginSlot& getPlugin() { return plugin; }
 
     // Mono spectra for the input EQ plot: raw mic (pre-EQ) and processed (post-EQ).
-    std::vector<float> getSpectrumRaw()  const { return analyzerRaw.getMagnitudesDb(); }
-    std::vector<float> getSpectrumProc() const { return analyzerProc.getMagnitudesDb(); }
+    std::vector<float> getSpectrumRaw() { return analyzerRaw.getMagnitudesDb(); }
+    std::vector<float> getSpectrumProc() { return analyzerProc.getMagnitudesDb(); }
 
     // Per-channel meters: physical input (pre-process) + VSC destination (post).
     struct Meters { std::array<float, Router::kMaxIn> inputs; std::array<float, Router::kMaxOut> outputs; };

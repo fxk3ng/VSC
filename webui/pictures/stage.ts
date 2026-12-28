@@ -53,8 +53,10 @@ export async function stage(page: Page) {
     '/api/input-devices': () => ({ devices: [{ name: 'Measurement microphone', uid: 'mic', inputChannels: 1 }], current: '', active: false }),
     '/api/audio-settings': () => ({ sampleRate: 48000, bufferSize: 256, sampleRates: [44100, 48000, 96000], bufferSizes: [128, 256, 512] }),
     '/api/spectrum': () => ({ in: spectrum(0), outMono: spectrum(-4), outL: spectrum(-5), outR: spectrum(-5) }),
+    '/api/setup': () => ({ device: 'VSC 16ch', microphone: 'granted', selected: true, status: '' }),        // else it depends on what this Mac plays on
     '/api/scenes': () => ({ scenes: ['Working', 'Movie night'], active: 'Working' }),
   }
+  await page.addInitScript(() => localStorage.setItem('vsc.tour', 'seen'))
   await page.route('**/api/**', async (route) => {
     const r = route.request(), made = sample[new URL(r.url()).pathname]
     try {

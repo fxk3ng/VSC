@@ -2,7 +2,7 @@ import BrowserPlugin from './BrowserPlugin'
 import HearMic from './HearMic'
 import { MicOf } from './MicView'
 import OutputOf, { LISTEN } from './OutputOf'
-import { Btn, Check, ConfirmBtn } from './ui'
+import { Btn, Check, ConfirmBtn, CopyBtn } from './ui'
 import type { Engine } from './useEngine'
 import { SOURCE_URL, SUPPORT_URL } from './links'
 
@@ -11,7 +11,7 @@ const kHz = (r: number) => `${r % 1000 === 0 ? r / 1000 : (r / 1000).toFixed(1)}
 // Set by the app window, which shows this same page.
 const inWindow = new URLSearchParams(location.search).has('window')
 
-export default function SettingsPanel({ e }: { e: Engine }) {
+export default function SettingsPanel({ e, onTour }: { e: Engine; onTour: () => void }) {
   const { audio, remote } = e
   const busy = e.switching
   return (
@@ -63,14 +63,14 @@ export default function SettingsPanel({ e }: { e: Engine }) {
       <div>
         <h2>Feedback</h2>
         <div className="line">
-          <Check on={e.feedback.enabled} onChange={e.setFeedbackProtect} title="Detects acoustic feedback (howl) on the output, then filters and limits it, so a microphone and speakers can be used together. Leave this on unless you have a reason not to.">
+          <Check on={e.feedback.enabled} onChange={e.setFeedbackProtect} title="Finds howling between microphone and loudspeakers, filters it and limits the output">
             Protect against howling</Check>
         </div>
       </div>
       <div>
         <h2>Profiles</h2>
         <div className="line">
-          <Check on={remote.autoProfiles !== false} onChange={e.setAutoProfiles} title="Remember EQ and per-app levels per output device, and recall them when you switch: headphones get theirs, speakers get theirs.">
+          <Check on={remote.autoProfiles !== false} onChange={e.setAutoProfiles} title="Each output brings back its own when you change to it">
             Remember EQ and app volumes for each output device</Check>
         </div>
       </div>
@@ -81,7 +81,7 @@ export default function SettingsPanel({ e }: { e: Engine }) {
             Allow control from paired devices in your network</Check></div>
           {remote.remote && (remote.local === false ? <p className="dim">This device is paired with the Mac. New devices are paired on the Mac itself.</p> : <>
             <p className="dim">Open this link on the other device to pair it. Devices without the link have no access.</p>
-            {remote.urls.map((u) => <div key={u} className="line"><code>{u}</code><Btn look="small" onClick={() => navigator.clipboard?.writeText(u).catch(() => {})}>Copy</Btn></div>)}
+            {remote.urls.map((u) => <div key={u} className="line"><code>{u}</code><CopyBtn text={u} /></div>)}
             <div className="line"><ConfirmBtn look="small" label="Unpair all devices" title="The old links stop working. Every device has to be paired again." onConfirm={e.newPairingToken}>Unpair all devices</ConfirmBtn></div>
             <p className="dim">The connection is not encrypted, so use it only in a network you trust. If macOS asks about incoming connections, click Allow.</p>
           </>)}
@@ -90,7 +90,7 @@ export default function SettingsPanel({ e }: { e: Engine }) {
       <div>
         <h2>About</h2>
         <div>
-          <div className="line"><span>VSC {remote.version ?? ''}</span><Btn look="small" onClick={() => e.setShowSetup(true)}>Setup guide</Btn>
+          <div className="line"><span>VSC {remote.version ?? ''}</span><Btn look="small" onClick={onTour}>Tour</Btn><Btn look="small" onClick={() => e.setShowSetup(true)}>Setup guide</Btn>
             <a href="/licenses.txt" target="_blank" rel="noreferrer">Licences</a><a href={SOURCE_URL} target="_blank" rel="noreferrer">Source code</a></div>
           {inWindow && <p className="dim">Closing this window keeps the sound running; click VSC Engine in the Dock to get it back. ⌘Q quits VSC and gives your Mac its own output back.</p>}
           <p className="dim">Free software under the GNU AGPL, version 3 or later, without any warranty.</p>

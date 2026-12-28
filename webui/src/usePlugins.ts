@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { get, NO_ANSWER, post } from './api'
 import { keep, usePoll } from './usePoll'
 
 // The plugin in the playback and the one in the recording. The engine finds, tests
@@ -28,16 +29,16 @@ export function usePlugins(visible: boolean) {
   useEffect(() => {
     if (!visible || !state.version || has.current === state.version) return
     has.current = state.version
-    fetch('/api/plugins/found').then((r) => r.json()).then((d) => setFound({ plugins: d.plugins ?? [], problems: d.problems ?? [], instruments: d.instruments ?? 0, layouts: d.layouts ?? 0, twice: d.twice ?? 0 })).catch(() => { has.current = 0 })
+    get('/api/plugins/found').then((d) => setFound({ plugins: d.plugins ?? [], problems: d.problems ?? [], instruments: d.instruments ?? 0, layouts: d.layouts ?? 0, twice: d.twice ?? 0 })).catch(() => { has.current = 0 })
   }, [visible, state.version])
 
   const send = async (what: string, body: object) => {
     setBusy((n) => n + 1); setError('')
     try {
-      const d = await fetch(`/api/plugins/${what}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json())
+      const d = await post(`/api/plugins/${what}`, body)
       if (d.playback) setState(stateFrom(d))
       if (d.error) setError(d.error)
-    } catch { setError('The VSC engine did not answer.') } finally { setBusy((n) => n - 1); setStarting('') }
+    } catch { setError(NO_ANSWER) } finally { setBusy((n) => n - 1); setStarting('') }
   }
   const show = (chain: ChainId, change: Partial<Slot>) => setState((s) => ({ ...s, [chain]: { ...s[chain], ...change } }))
   return {

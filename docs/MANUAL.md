@@ -11,18 +11,18 @@ How to use VSC, and how it calculates. Installing it is in the [README](../READM
 
 ## Use
 
-Open **VSC Engine**. The same controls are also at <http://localhost:8777> in any browser on this Mac.
+Open **VSC Engine**. The same controls are also at <http://localhost:8777> in any browser on this Mac. New here? **Settings > About > Tour** shows you around.
 
 | Where | What you can do |
 |---|---|
-| EQ | On top the signal chain, from your apps to the output: what is loaded into each part, and a switch to hear the difference. Click a part to open it below. **Edit by hand**: drag a point for frequency and gain, scroll on it for the width, double-click for a new one. Or load a **Measurement**, a correction from the **Database**, or one of **Your presets**. Every step can be undone. Keyboard: Tab to a point, arrow keys to move it, + and − for the width, Delete to remove, **B** switches the open part off and on, **⌘Z** undoes |
+| EQ | On top the signal chain, from your apps to the output: what is loaded into each part, and a switch to hear the difference. Click a part to open it below. **Edit by hand**: drag a point for frequency and gain, scroll on it for the width, double-click for a new one. Or load a **Measurement**, a correction from the **Database**, or one of **Your presets**. Every step can be undone |
 | Headphones, 2.0 / 2.1, Multichannel | The three buttons at the top switch the output, the EQ and the correction in one go, and show only what this mode has a use for. Choose the device and the channels of each under EQ > Output or Settings > Output |
-| Loudspeakers | Which ones you have, where they are connected, subwoofers, crossover and the upmix, see below. Not with headphones |
-| Routing | Pull a line from an upper dot to a lower one. With more than two loudspeakers, one page has their signals on the way to the outputs, the other one what your apps play into them. Keyboard: Enter on an upper dot, arrow keys to choose, Enter to connect |
+| Loudspeakers | Which ones you have, where they are connected, a check by ear, subwoofers, crossover and the upmix, see below. Not with headphones |
+| Routing | Pull a line from an upper dot to a lower one. With more than two loudspeakers, one page has their signals on the way to the outputs, the other one what your apps play into them. |
 | Microphone | The way of a microphone into VSC, for recording: which one, its EQ, a plugin, and the channels it goes to |
 | Apps | Volume, mute and transport for each app. At 0 dB an app plays untouched; at any other volume it runs through VSC. **Master** and **Slave** set who lowers whom; press the lit one again to leave an app out |
 | Measure | The setup assistant for placement and measurement, single measurements, and the stored ones, see below |
-| Settings | Devices, format, browser plugin, access from other devices, setup guide |
+| Settings | Devices, format, browser plugin, access from other devices, tour and setup guide |
 
 Blue always means: this is on, you hear it. What you are only looking at is marked in white.
 
@@ -35,6 +35,15 @@ on 3/4 of the same interface, the switch fades one out and the other in (about 4
 device again. **As in Routing** uses up to eight channels of a device the way you connect them there, and with a subwoofer or in **Multichannel** up to 16, as set up in **Loudspeakers**;
 a pair always gets the left and right of Routing. If a pair is missing, for example because an interface has
 fewer channels at 192 kHz, VSC stays silent and says so instead of playing somewhere else.
+
+Keyboard:
+
+| Where | Keys |
+|---|---|
+| Everywhere | **⌘Z** undoes, **B** switches the open part of the chain off and on |
+| A point in the EQ | Tab to it, arrow keys to move it, **+** and **−** for the width, Delete to remove it |
+| A dot in Routing | Enter, arrow keys to choose the other end, Enter to connect |
+| Comparing a measurement | **0** to **9** for the curves, **R** for the room correction |
 
 **−** and **+** at the top right change the size of the whole interface; click the percentage for 100 %.
 
@@ -72,10 +81,13 @@ There are three modes, each with its own output, EQ and setup:
 - **Multichannel**: 3.0, 4.0, 5.0, 7.0 and 5.0+2 (two at the top), each also with subwoofers (3.1 to 5.1+2). 4.0 is left, right and two
   surrounds, without a centre. Films play as they are: VSC 16ch takes L R C LFE Ls Rs Lb Rb on channels 1 to 8. The **Upmix** makes these channels out of stereo.
 
+**Channel check** is there in 2.0, too. The noise then goes where **Routing** leads left and right.
+
 Under **Loudspeakers > By hand**:
 
 1. Choose the loudspeakers you have. The channels come from Audio MIDI Setup, if you told your Mac there where they are.
-2. Click a loudspeaker in the drawing. **Noise** tells you which one it really is; if it is the wrong one, choose another channel.
+2. Switch **Channel check** on and click the loudspeakers in the drawing, one after the other. Each makes a short noise while everything else is silent, and you see
+   its channel. If the wrong one plays, choose another channel beside the drawing.
 3. Set its distance, so that the sound of all arrives together, and its level.
 4. **Crossover** is where the subwoofers take over (80 Hz is usual). Under **Bass**, a small loudspeaker can have a crossover of its own, and a large one **Plays all of it**.
    The subwoofer channel of a film (LFE) plays up to 120 Hz and 10 dB louder, as it is meant to.

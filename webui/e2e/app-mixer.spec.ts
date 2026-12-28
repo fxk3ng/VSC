@@ -509,7 +509,7 @@ test.describe('Application mixer', () => {
 
     // The Settings toggle turns protection off.
     await page.getByRole('button', { name: /Settings/ }).click()
-    await page.locator('label[title^="Detects acoustic feedback"]').locator('input').uncheck()
+    await page.locator('label[title^="Finds howling"]').locator('input').uncheck()
     await expect.poll(() => posted.at(-1)?.enabled).toBe(false)
   })
 
@@ -533,7 +533,7 @@ test.describe('Application mixer', () => {
     })
     await page.goto('/')
     await page.getByRole('button', { name: /Settings/ }).click()
-    await page.locator('label[title^="Remember EQ and per-app levels"]').locator('input').uncheck()
+    await page.locator('label[title^="Each output brings back"]').locator('input').uncheck()
     await expect.poll(() => posted.at(-1)?.enabled).toBe(false)
   })
 
@@ -666,7 +666,7 @@ test.describe('Application mixer', () => {
     await expect(level(13)).toHaveText('playing')
     await expect(level(13)).toHaveAttribute('title', /does not let its level be measured/)
     const cover = (sel: string) => page.locator(`${sel} [data-meter] i`).evaluate((e: HTMLElement) => +/[\d.]+/.exec(e.style.transform)![0])
-    expect(await cover('[data-tab="11"]')).toBe(await cover('.app:not(.tab)'))
+    expect(await cover('[data-tab="11"]')).toBe(await cover('.app:not(.sub)'))
     expect(await cover('[data-tab="12"]')).toBeGreaterThan(await cover('[data-tab="11"]'))
   })
 

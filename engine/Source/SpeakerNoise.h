@@ -9,7 +9,7 @@
 //==============================================================================
 // SpeakerNoise: a short noise from one loudspeaker, to find out which one it is. All
 // else is silent meanwhile. It is added to the channels of the output, so that one of
-// several subwoofers can be found, too.
+// several subwoofers can be found, too. The next one waits until the one before has faded.
 //==============================================================================
 class SpeakerNoise
 {
@@ -23,19 +23,22 @@ public:
         wanted.store (bass ? 2 : 1, std::memory_order_release);
     }
 
-    void prepare (double sampleRate) { fs = sampleRate > 0.0 ? sampleRate : 48000.0; glide = (float) (1.0 - std::exp (-1.0 / (0.01 * fs))); left = 0; program = 1.0f; }
+    void prepare (double sampleRate) { fs = sampleRate > 0.0 ? sampleRate : 48000.0; glide = (float) (1.0 - std::exp (-1.0 / (0.01 * fs))); left = 0; level = 0; program = 1.0f; }
 
     // Audio thread.
-    void skip() noexcept { left = 0; wanted.store (0); }
+    void skip() noexcept { left = 0; level = 0; wanted.store (0); }
     void process (float* const* out, int numOut, int n) noexcept
     {
-        if (const int w = wanted.exchange (0, std::memory_order_acquire); w != 0)
+        bool next = wanted.load (std::memory_order_relaxed) != 0;
+        if (next && level <= 0.0f)
         {
-            low = w == 2; left = total(); f1 = f2 = {};
+            low = wanted.exchange (0, std::memory_order_acquire) == 2; next = false;
+            left = total(); f1 = f2 = {};
             for (size_t o = 0; o < g.size(); ++o) g[o] = gain[o].load (std::memory_order_relaxed);
         }
         if (left == 0 && program == 1.0f) return;
-        const float a = coefficient (low ? 60.0f : 1500.0f), b = coefficient (low ? 60.0f : 300.0f);
+        const int edge = (int) (0.05 * fs), begin = total() - edge;
+        const float step = 1.0f / (float) edge, a = coefficient (low ? 60.0f : 1500.0f), b = coefficient (low ? 60.0f : 300.0f);
         for (int i = 0; i < n; ++i)
         {
             program += ((left > 0 ? 0.0f : 1.0f) - program) * glide;
@@ -45,9 +48,9 @@ public:
                 random ^= random << 13; random ^= random >> 17; random ^= random << 5;
                 float x = (float) (int) random * 4.6566e-10f, lo, hi;
                 split (f1, x, a, lo, hi); split (f2, lo, b, lo, hi);
-                const float age = (float) (total() - left), edge = 0.05f * (float) fs;
-                noise = std::clamp (std::min (age - edge, (float) left) / edge, 0.0f, 1.0f) * (low ? 1.2f * lo : 0.25f * hi);
-                --left;
+                level = std::clamp (level + (left <= begin && left > edge && ! next ? step : -step), 0.0f, 1.0f);
+                noise = level * (low ? 1.2f * lo : 0.25f * hi);
+                if (--left == 0) level = 0;
             }
             for (int o = 0; o < std::min (numOut, kMax); ++o)
                 if (out[o] != nullptr) out[o][i] = program * out[o][i] + g[(size_t) o] * noise;
@@ -74,7 +77,7 @@ private:
     Filter f1, f2;
     bool low = false;
     int left = 0;
-    float program = 1.0f, glide = 0.002f;
+    float level = 0, program = 1.0f, glide = 0.002f;
     unsigned random = 1;
     double fs = 48000.0;
 };

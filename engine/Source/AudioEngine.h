@@ -12,19 +12,6 @@
 #include "InputEngine.h"
 #include "ProcessTapManager.h"
 #include "AppMixerWriter.h"
-
-//==============================================================================
-// AudioEngine — owns the audio device, the callback, and (Slice 1.5) the
-// aggregate lifecycle. The physical output device is chosen at runtime: the
-// engine builds a private aggregate (VSC + chosen device) via AggregateManager,
-// opens it, and routes VSC in -> EQ -> physical out. Switching the output
-// device tears down and rebuilds the aggregate without disturbing the EQ.
-//
-// Fallback: if programmatic creation fails, it opens a manually-created
-// aggregate named "VSC Aggregate" (the Slice 1 behaviour).
-//==============================================================================
-#include <functional>
-#include <thread>
 #include "BassManager.h"
 #include "FeedbackGuard.h"
 #include "MonitorStage.h"
@@ -34,7 +21,15 @@
 #include "SignalPatch.h"
 #include "SpeakerNoise.h"
 #include "Upmix.h"
+#include <functional>
+#include <thread>
 
+//==============================================================================
+// The playback: what the apps send to the virtual device goes through the EQ, the
+// room, upmix, crossover and wires to the output the user has chosen. Both devices are
+// open at once, and ClockLock keeps them in step. A change of the output leaves the
+// sound settings alone. The microphone has an engine of its own, InputEngine.
+//==============================================================================
 class AudioEngine : private juce::AudioIODeviceCallback,
                     private juce::ChangeListener,
                     private juce::Timer
@@ -123,17 +118,16 @@ public:
     bool getMonitorMono() const { return monitor.mono.load(); }
     bool getMonitorDim()  const { return monitor.dim.load(); }
     bool getMonitorMute() const { return monitor.mute.load(); }
-    std::vector<float> getSpectrumIn()      const { return analyzerIn.getMagnitudesDb(); }
-    std::vector<float> getSpectrumOutMono() const { return analyzerOutMono.getMagnitudesDb(); }
-    std::vector<float> getSpectrumOutL()    const { return analyzerOutL.getMagnitudesDb(); }
-    std::vector<float> getSpectrumOutR()    const { return analyzerOutR.getMagnitudesDb(); }
+    std::vector<float> getSpectrumIn() { return analyzerIn.getMagnitudesDb(); }
+    std::vector<float> getSpectrumOutMono() { return analyzerOutMono.getMagnitudesDb(); }
+    std::vector<float> getSpectrumOutL() { return analyzerOutL.getMagnitudesDb(); }
+    std::vector<float> getSpectrumOutR() { return analyzerOutR.getMagnitudesDb(); }
 
     // Diagnostics: signal levels + callback activity (for the /api/levels probe).
-    struct Levels { float inPeak; float outPeak; long callbacks; int vscIn0; int physOut0; int numIn; int numOut; };
+    struct Levels { float inPeak; float outPeak; long callbacks; int numIn; int numOut; };
     Levels getLevels() const
     {
-        return { inPeak.load(), outPeak.load(), callbackCount.load(), vscInCh[0], physOutCh[0],
-                 lastNumIn.load(), lastNumOut.load() };
+        return { inPeak.load(), outPeak.load(), callbackCount.load(), lastNumIn.load(), lastNumOut.load() };
     }
 
     // Per-channel meters: VSC input (pre-route) and output (post-EQ), peak w/ decay.
@@ -188,7 +182,6 @@ private:
     juce::String moveTo (const juce::String& uid);                // open, or stay where we are
     void publish();                                               // refresh DeviceState, report a changed output
     juce::String pickDefaultOutputUid();
-    void resolveChannelMapping (juce::AudioIODevice* device);
 
     juce::AudioDeviceManager deviceManager;
     ClockLock clockLock;               // runs the virtual device at the output's speed
@@ -233,8 +226,6 @@ private:
     std::shared_ptr<int> aliveToken = std::make_shared<int> (0);
     bool started = false;                           // hot-plug handling active only after start()
 
-    int vscInCh[2]   { -1, -1 };
-    int physOutCh[2] { -1, -1 };
 
     std::atomic<float> inPeak  { 0.0f };
     std::atomic<float> outPeak { 0.0f };

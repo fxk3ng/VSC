@@ -13,6 +13,6 @@ echo "== Configuring engine =="
 cmake -S engine -B engine/build -DCMAKE_BUILD_TYPE=Release
 
 echo "== Building engine =="
-cmake --build engine/build --config Release -j
+cmake --build engine/build --config Release -j "$(sysctl -n hw.ncpu)"
 
 echo "Done. App at: engine/build/VSCEngine_artefacts/Release/VSC Engine.app"

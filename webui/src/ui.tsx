@@ -52,6 +52,13 @@ export const Check = (p: { on: boolean; onChange: (on: boolean) => void; title?:
   </label>
 )
 
+// Says that it worked, for a moment.
+export function CopyBtn({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false)
+  useEffect(() => { if (!copied) return; const t = window.setTimeout(() => setCopied(false), 2500); return () => window.clearTimeout(t) }, [copied])
+  return <Btn look="small" style={{ minWidth: 58 }} onClick={() => navigator.clipboard?.writeText(text).then(() => setCopied(true), () => {})}>{copied ? 'Copied' : 'Copy'}</Btn>
+}
+
 // Deleting asks once more, on the same button.
 export function ConfirmBtn({ onConfirm, label, children, ...p }: { onConfirm: () => void; label: string; children: React.ReactNode } & BtnProps) {
   const [ask, setAsk] = useState(0)                         // its width, so it does not shrink away from the pointer

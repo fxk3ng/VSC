@@ -33,7 +33,7 @@ juce::String InputEngine::switchInput (const juce::String& inputUid)
         else     { err = openInput (inputUid); if (err.isEmpty()) preferredUid = inputUid; }
         publish();
     });
-    return ran ? err : juce::String ("Shutting down");
+    return ran ? err : juce::String ("VSC is quitting.");
 }
 
 void InputEngine::restoreInput (const juce::String& inputUid)
@@ -86,7 +86,7 @@ juce::String InputEngine::openInput (juce::String inputUid)
     const auto loopName = devicelist::juceName (juce::String (coreaudio::loopbackUid()), false);
     if (micName.isEmpty() || loopName.isEmpty())
     {
-        status = micName.isEmpty() ? "Unknown input device: " + inputUid : juce::String ("The virtual audio device is missing");
+        status = micName.isEmpty() ? "This microphone is not connected." : "The virtual device \"VSC 16ch\" is missing.";
         juce::Logger::writeToLog (status);
         return status;
     }
@@ -118,7 +118,7 @@ juce::String InputEngine::openInput (juce::String inputUid)
     if (err.isNotEmpty())
     {
         chosenInputName = {}; currentInputUid = {}; physInChannels = 0;
-        status = "Failed to open " + micName + " -> " + loopName + ": " + err;
+        status = micName + " cannot be opened: " + err;
         juce::Logger::writeToLog (status);
         return status;
     }

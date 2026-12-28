@@ -243,28 +243,38 @@ function foldInspect (r) {
 // UI a bare URL meant it had to load it itself, which fails for sites that block
 // hotlinking or need the page's own cookies - the icon then silently vanished.
 // The extension already holds host permissions, so it can always fetch it.
-const iconCache = new Map()    // url -> data URI ('' = tried and failed)
+const iconCache = new Map()    // url -> data: URI, or when it failed
 const iconPending = new Set()
+const ICONS_KEPT = 200, ICON_AGAIN = 5 * 60 * 1000, ICON_BYTES = 100000      // larger: not a favicon
+
+const iconUrl = (t) => t.favIconUrl || icons.get(t.id) || ''
+function iconOf (t) {
+  const url = iconUrl(t)
+  if (url.startsWith('data:')) return url.length < ICON_BYTES * 1.4 ? url : ''
+  const known = iconCache.get(url)
+  return typeof known === 'string' ? known : ''
+}
 
 function ensureIcon (url) {
-  if (!url || iconCache.has(url) || iconPending.has(url)) return
+  if (!url || url.startsWith('data:') || iconPending.has(url)) return
+  const known = iconCache.get(url)
+  if (typeof known === 'string' || Date.now() - known < ICON_AGAIN) return
   iconPending.add(url)
   ;(async () => {
+    let got = Date.now()
     try {
       const r = await withTimeout(fetch(url), 3000, null)
-      if (!r || !r.ok) { iconCache.set(url, ''); return }
-      const buf = await r.arrayBuffer()
-      if (buf.byteLength > 100000) { iconCache.set(url, ''); return }   // not a favicon
-      const bytes = new Uint8Array(buf)
-      let bin = ''
-      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
-      const type = (r.headers.get('content-type') || 'image/png').split(';')[0]
-      iconCache.set(url, 'data:' + type + ';base64,' + btoa(bin))
-    } catch {
-      iconCache.set(url, '')
-    } finally {
-      iconPending.delete(url)
-    }
+      const buf = r && r.ok ? await r.arrayBuffer() : null
+      if (buf && buf.byteLength <= ICON_BYTES) {
+        let bin = ''
+        for (const b of new Uint8Array(buf)) bin += String.fromCharCode(b)
+        got = 'data:' + (r.headers.get('content-type') || 'image/png').split(';')[0] + ';base64,' + btoa(bin)
+      }
+    } catch { /* tried again later */ }
+    // The browser can run for weeks: the oldest goes first.
+    if (!iconCache.has(url) && iconCache.size >= ICONS_KEPT) iconCache.delete(iconCache.keys().next().value)
+    iconCache.set(url, got)
+    iconPending.delete(url)
   })()
 }
 
@@ -330,7 +340,7 @@ function buildTabList (tabs) {
   const byId = new Map(tabs.map((t) => [t.id, t]))
   for (const [id] of seen) {
     const t = byId.get(id)
-    if (t) ensureIcon(t.favIconUrl || icons.get(id) || '')
+    if (t) ensureIcon(iconUrl(t))
   }
   const out = []
   for (const [id, info] of seen) {
@@ -344,7 +354,7 @@ function buildTabList (tabs) {
       // Chrome's favIconUrl is often empty (ARD Mediathek among others), so fall
       // back to the <link rel="icon"> the page itself declares. Either way the
       // UI gets an inlined data: URI, never a URL it has to fetch itself.
-      icon: iconCache.get(t.favIconUrl || icons.get(id) || '') || '',
+      icon: iconOf(t),
       meta: metas.get(id) || null,
       audible: !!t.audible,
       muted: !!(t.mutedInfo && t.mutedInfo.muted),

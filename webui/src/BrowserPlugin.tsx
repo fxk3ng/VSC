@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { NO_ANSWER, post } from './api'
 import { Btn } from './ui'
 import { keep, usePoll } from './usePoll'
 import type { Engine } from './useEngine'
@@ -17,8 +18,7 @@ export default function BrowserPlugin({ e, only }: { e: Engine; only?: string[] 
   const onMac = e.remote.local !== false
   const install = (browser: string) => {
     setOpen(browser); setError('')
-    fetch('/api/browser/plugin/install', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ browser }) })
-      .then(async (r) => { if (!r.ok) setError((await r.json()).error ?? 'That did not work.') }).catch(() => setError('The VSC engine did not answer.'))
+    post('/api/browser/plugin/install', { browser }).then((d) => setError(d.error ?? ''), () => setError(NO_ANSWER))
   }
   const shown = list.filter((b) => !only || only.includes(b.browser))
   if (!shown.length) return only ? null : <p className="dim">No browser found that the plugin works with. Safari is not supported.</p>

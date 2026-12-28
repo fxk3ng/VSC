@@ -14,6 +14,7 @@ EFFECT = sys.argv[3] if len(sys.argv) > 3 else None
 ROOT = tempfile.mkdtemp(prefix='vsc-test-')
 failures = 0
 STARTED = []
+STARTS = threading.Semaphore(4)     # one app starts in 0.3 s, but 19 at once keep each other waiting for 5 to 15 s
 
 
 def check(ok, what, detail=''):
@@ -39,11 +40,14 @@ class Engine:
     def launch(self, expect_up=True):
         env = {**os.environ, 'CFFIXED_USER_HOME': self.home, 'VSC_TEST_NO_AUDIO': '1', 'VSC_TEST_PORT': str(self.port)}
         if getattr(self, 'outputs', None): env['VSC_TEST_OUTPUTS'] = self.outputs
-        self.p = subprocess.Popen([APP], env={**env, **self.env}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        STARTED.append(self.p)
-        if expect_up and not self.wait_up(): raise RuntimeError('engine did not start')
+        with STARTS:
+            self.p = subprocess.Popen([APP], env={**env, **self.env}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            STARTED.append(self.p)
+            up = expect_up and self.wait_up()
+        if expect_up and not up:
+            raise RuntimeError('engine did not start: ' + ('no answer' if self.p.poll() is None else f'ended with {self.p.returncode}'))
 
-    def wait_up(self, t=10):
+    def wait_up(self, t=20):
         end = time.time() + t
         while time.time() < end and self.p.poll() is None:
             try: self.rq('GET', '/api/presets'); return True
@@ -131,7 +135,9 @@ def test_requests():
     names = json.loads(e.rq('GET', '/api/presets')[1])['presets']
     check(e.rq('GET', '/api/app-mixer/icon?id=1')[0] == 404, 'no icon for an unknown app')
     check(json.loads(e.rq('GET', '/api/setup')[1])['microphone'] in ('granted', 'denied', 'undecided'), 'setup guide gets its state')
-    check(json.loads(e.rq('GET', '/api/settings')[1])['version'] == '1.0.0', 'reports its version')
+    repo = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
+    versions = {json.load(open(os.path.join(repo, f)))['version'] for f in ('webui/package.json', 'chrome-extension/manifest.json', 'firefox-extension/manifest.json')}
+    check({json.loads(e.rq('GET', '/api/settings')[1])['version']} == versions, 'reports its version, the same as interface and extensions')
     check(not stray and len(names) == 4, 'odd preset names stay in the folder and are saved', (stray, names))
     check(e.quit(), 'quits cleanly')
 
@@ -319,6 +325,8 @@ def test_output_channels():
         d = state(); l = d['listening']; q = json.loads(e.rq('GET', '/api/eq')[1])
         return l['now'], d['device'], l[l['now']]['channel'], json.loads(e.rq('GET', '/api/routing')[1])['numOutputs'], d['preset'], [b['gainDb'] for b in q['global']]
     e.rq('POST', '/api/output-device', {'uid': 'mac'}); eq(3, 'Cans')
+    s, b, _ = e.rq('POST', '/api/output-device', {'uid': 'gone'}); b = json.loads(b)
+    check(s == 500 and b['error'] == 'This output is not connected.' and b['current'] == 'mac', 'an output that is not there: why, and which one plays on', (s, b.get('error'), b['current']))
     check(now() == (H, 'mac', 0, 2, 'Cans', [3]), 'starts with all channels', now())
 
     # One interface for both.
@@ -509,10 +517,11 @@ def test_tab_levels():
     check(not r['resend'] and not r['watched'] and r['next'] == 500, 'nobody looks: the extension may rest', r)
     check(not sync(rev=5)['resend'] and len(tabs_of()) == 4, 'an unchanged list need not be sent again')
     check(levels() == {'chrome:1': None, 'chrome:2': None, 'chrome:3': 0, 'chrome:4': 0}, 'unknown is not shown as silent', levels())
+    asked = time.monotonic()
     r = sync(rev=5, levels={'1': [.5, .1], '9': [1, 1], '2': ['x'], '3': [float('1e39'), 0]})
     check(r['watched'] and r['next'] == 50, 'now somebody looks', r)
-    v = levels()
-    check(.3 < v['chrome:1'] <= .5 and v['chrome:2'] is None and v['chrome:3'] == 0 and 'chrome:9' not in v, 'a measured tab has its level', v)
+    v = levels(); least = .5 * math.exp(-(time.monotonic() - asked) / .15)        # a meter falls by 58 dB a second (PeakMeter.h)
+    check(least * .99 < v['chrome:1'] <= .5 and v['chrome:2'] is None and v['chrome:3'] == 0 and 'chrome:9' not in v, 'a measured tab has its level', v)
     time.sleep(.7)
     check(levels()['chrome:1'] is None, 'until it is no longer reported')
     t = tabs_of()
@@ -724,6 +733,15 @@ def test_multichannel():
     go('multichannel'); d = get()
     check(d['mode'] == 'multichannel' and d['upmix'] is True and d['layout'] == '5' and d['outputs'] == 2 and d['shared'] and round(d['delayMs'], 1) == 10.7, 'multichannel starts with the upmix', d)
     go('loudspeakers'); check(get()['upmix'] is False and get()['layout'] == '2' and post({'sub': True})[0] == 400, 'two loudspeakers have none, and no subwoofer without a third channel', get())
+    # The noise goes where Routing leads left and right, also to the one pair that was chosen.
+    alone = lambda on: lambda m: m[on] > -50 and max(m[:on] + m[on + 1:]) < -60
+    def noise(role, on): time.sleep(1.3); s, _ = post({'role': role}, '/noise'); m = meters(alone(on), 1); check(s == 200 and alone(on)(m), f'2.0: a noise from {role} on output {on + 1} alone', (s, m))
+    noise('L', 0); noise('R', 1); r = json.loads(e.rq('GET', '/api/routing')[1]); kept = json.loads(json.dumps(r)); r['matrix'][0][:2], r['matrix'][1][:2] = [False, True], [True, False]; e.rq('POST', '/api/routing', r)
+    check(to(get()) == {'L': 2, 'R': 1}, 'the drawing shows the wires of Routing', to(get())); noise('L', 1)
+    r['matrix'][0] = [False] * len(r['matrix'][0]); e.rq('POST', '/api/routing', r); check(post({'role': 'L'}, '/noise')[0] == 409 and post({'role': 'C'}, '/noise')[0] == 409, 'what is not connected makes none')
+    e.rq('POST', '/api/routing', kept)
+    e.rq('POST', '/api/listening', {'mode': 'loudspeakers', 'device': 'big', 'channel': 3}); check(to(get()) == {'L': 3, 'R': 4}, 'a pair of a bigger output', to(get())); noise('R', 1)
+    e.rq('POST', '/api/listening', {'mode': 'loudspeakers', 'device': 'mac', 'channel': 0}); check(to(get()) == {'L': 1, 'R': 2}, 'and back', to(get()))
     plain = meters(lambda m: m[0] > -20); alike = lambda m: max(abs(a - b) for a, b in zip(plain[:2], m[:2])) <= 1
     go('multichannel')
     for much in (1, 0):

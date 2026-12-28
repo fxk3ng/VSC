@@ -152,6 +152,27 @@ test('one loudspeaker: channel, level, distance, solo and noise', async ({ page 
   await expect.poll(() => [of('Ls'), of('C').wires, e.state().custom]).toEqual([{ role: 'Ls', wires: [4], level: 0, phase: false, distance: 200, cut: -1, placed: true }, [3], false])
 })
 
+test('channel check: a click plays a noise from that loudspeaker, and says where it is connected', async ({ page }) => {
+  const e = await open(page, { own: { Rs: [] } }), one = (n: string) => around(page).getByRole('button', { name: n, exact: true }), says = page.locator('.check').getByRole('status'), check = page.getByRole('button', { name: 'Channel check' })
+  await one('Right').click(); await expect(page.getByRole('heading', { name: 'Right' })).toBeVisible(); await page.waitForTimeout(100); expect(e.noises).toEqual([])      // not without being asked to
+  const at = async () => [await one('Centre').boundingBox(), await check.boundingBox()], before = await at()
+  await check.click(); await expect(check).toHaveAttribute('aria-pressed', 'true'); await expect(says).toHaveText('Click a loudspeaker to hear it.')
+  await one('Left').click(); await expect.poll(() => e.noises).toEqual([{ role: 'L' }]); await expect(says).toHaveText('Left: channel 1 (Main L)')
+  await expect(one('Left')).toHaveClass(/alone/); await expect(page.getByRole('heading', { name: 'Left' })).toBeVisible()
+  await one('Centre').click(); await expect(one('Centre')).toHaveClass(/alone/); await expect(one('Left')).toHaveClass(/quiet/); await expect(says).toHaveText('Centre: channel 3')
+  await expect(one('Centre')).not.toHaveClass(/alone/, { timeout: 2000 }); await expect(one('Left')).not.toHaveClass(/quiet/)              // until the noise is over
+  await one('Centre').click(); await expect.poll(() => e.noises.length).toBe(3)                                                            // again
+  await one('Surround right').click(); await expect(says).toHaveText('Surround right is not connected.'); await page.waitForTimeout(100); expect(e.noises.length).toBe(3)
+  expect(await at()).toEqual(before)                                                                                                       // nothing moves
+  await check.click(); await one('Left').click(); await page.waitForTimeout(100); expect(e.noises.length).toBe(3)
+})
+
+test('channel check with two loudspeakers', async ({ page }) => {
+  const e = await open(page, { now: 'loudspeakers', outputs: 2 }), says = page.locator('.check').getByRole('status')
+  await page.getByRole('button', { name: 'Channel check' }).click(); await around(page).getByRole('button', { name: 'Right' }).click()
+  await expect.poll(() => e.noises).toEqual([{ role: 'R' }]); await expect(says).toHaveText('Right: channel 2 (Main R)')
+})
+
 test('a slider that is dragged is one step back, and only the last value counts', async ({ page }) => {
   const e = await open(page, { slow: 60 }), centre = page.getByRole('slider', { name: 'Centre' }), b = (await centre.boundingBox())!
   await page.mouse.move(b.x + b.width - 8, b.y + b.height / 2); await page.mouse.down()

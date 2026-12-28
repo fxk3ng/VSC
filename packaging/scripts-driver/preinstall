@@ -1,4 +1,4 @@
 #!/bin/bash
-# Remember which driver is there now. postinstall runs in the same folder.
-/usr/bin/shasum -a 256 < "${3%/}/Library/Audio/Plug-Ins/HAL/VSC.driver/Contents/MacOS/VSC" > "$(dirname "$0")/before" 2>/dev/null
+# Remember which version of the driver is there now. postinstall runs in the same folder.
+/usr/bin/defaults read "${3%/}/Library/Audio/Plug-Ins/HAL/VSC.driver/Contents/Info" CFBundleShortVersionString > "$(dirname "$0")/before" 2>/dev/null
 exit 0

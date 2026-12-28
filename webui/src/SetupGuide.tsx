@@ -1,5 +1,6 @@
 import type React from 'react'
 import { useState } from 'react'
+import { TourOffer } from './Tour'
 import { Btn } from './ui'
 import { keep, usePoll } from './usePoll'
 import type { Engine } from './useEngine'
@@ -11,7 +12,7 @@ const store = () => { try { localStorage.setItem('vsc.setup', 'done') } catch { 
 
 // Shown until everything is set up once. Later it comes back only if something
 // that VSC cannot work without is missing.
-export default function SetupGuide({ e }: { e: Engine }) {
+export default function SetupGuide({ e, onTour }: { e: Engine; onTour: () => void }) {
   const [setup, setSetup] = useState<Setup | null>(null)
   const [hidden, setHidden] = useState(false)
   const [done, setDone] = useState(stored)
@@ -23,7 +24,7 @@ export default function SetupGuide({ e }: { e: Engine }) {
   })
   if (!onMac || !setup) return null
   const ready = !!setup.device && setup.microphone === 'granted'
-  if (!e.showSetup && (hidden || (done && ready))) return null
+  if (!e.showSetup && (hidden || (done && ready))) return ready ? <TourOffer onStart={onTour} /> : null
 
   const close = () => { setHidden(true); e.setShowSetup(false); if (ready) store() }
   const step = (ok: boolean, title: string, body: React.ReactNode) => (
@@ -41,11 +42,11 @@ export default function SetupGuide({ e }: { e: Engine }) {
           : setup.microphone === 'undecided' ? <span>macOS is asking now: click Allow. It says “microphone”, but VSC only listens to its own sound device until you choose a microphone.</span>
             : <><span>Switch on VSC Engine in this list, then quit VSC and open it again.</span><a className="btn" href={PANE + 'preference.security?Privacy_Microphone'}>Open Microphone settings</a></>)}
         {step(!!e.output, 'Where you want to hear it', <>
-          <select className="field" aria-label="Speakers or headphones" value={e.output} disabled={e.switching || !e.devices.length} onChange={(x) => e.selectOutput(x.target.value)}>
-            {!e.output && <option value="">Choose speakers or headphones</option>}
+          <select className="field" aria-label="Loudspeakers or headphones" value={e.output} disabled={e.switching || !e.devices.length} onChange={(x) => e.selectOutput(x.target.value)}>
+            {!e.output && <option value="">Choose loudspeakers or headphones</option>}
             {e.devices.map((d) => <option key={d.uid} value={d.uid}>{d.name}</option>)}
           </select></>)}
-        {step(setup.selected, 'Send the sound of your Mac to VSC', setup.selected
+        {step(setup.selected, 'Send the sound to VSC', setup.selected
           ? <span className="dim">{setup.device} is the output of your Mac.</span>
           : <><span>In the Sound settings, choose {setup.device || 'VSC 16ch'} as the output.</span><a className="btn" href={PANE + 'Sound-Settings.extension'}>Open Sound settings</a></>)}
       </ol>

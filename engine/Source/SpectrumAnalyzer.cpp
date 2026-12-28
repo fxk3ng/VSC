@@ -3,7 +3,7 @@
 #include <cmath>
 
 SpectrumAnalyzer::SpectrumAnalyzer()
-    : published (kNumPoints, -120.0f)
+    : published (kNumPoints, kFloorDb)
 {
     // Hann window.
     for (int n = 0; n < kFftSize; ++n)
@@ -43,13 +43,30 @@ void SpectrumAnalyzer::start()
 void SpectrumAnalyzer::stop()
 {
     if (! running.exchange (false)) return;
+    { const std::lock_guard<std::mutex> lock (mutex); }       // the worker is either waiting or will look at `running`
+    wake.notify_all();
     if (worker.joinable()) worker.join();
 }
 
 void SpectrumAnalyzer::workerLoop()
 {
-    while (running.load (std::memory_order_relaxed))
+    const auto watched = [this]
     {
+        return std::chrono::duration<double> (std::chrono::steady_clock::now() - fetchedAt).count() < kSleepAfter;
+    };
+    while (running.load())
+    {
+        {
+            std::unique_lock<std::mutex> lock (mutex);
+            if (! watched())
+            {
+                std::fill (published.begin(), published.end(), kFloorDb);     // not a picture from before the pause
+                asleep = true;
+                wake.wait (lock, [&] { return ! running.load() || watched(); });
+                asleep = false;
+                continue;
+            }
+        }
         computeFrame();
         std::this_thread::sleep_for (std::chrono::milliseconds (33));  // ~30 fps
     }
@@ -111,13 +128,17 @@ void SpectrumAnalyzer::computeFrame()
     for (int i = 0; i < kNumPoints; ++i)
     {
         float& p = published[(size_t) i];
-        p = (out[(size_t) i] > p) ? out[(size_t) i]
-                                  : p * 0.82f + out[(size_t) i] * 0.18f;
+        const float v = std::isfinite (out[(size_t) i]) ? out[(size_t) i] : kFloorDb;
+        p = v > p ? v : p * 0.82f + v * 0.18f;
     }
 }
 
-std::vector<float> SpectrumAnalyzer::getMagnitudesDb() const
+std::vector<float> SpectrumAnalyzer::getMagnitudesDb()
 {
-    std::lock_guard<std::mutex> lock (mutex);
-    return published;
+    std::unique_lock<std::mutex> lock (mutex);
+    fetchedAt = std::chrono::steady_clock::now();
+    auto result = published;
+    lock.unlock();
+    if (asleep.load()) wake.notify_all();
+    return result;
 }

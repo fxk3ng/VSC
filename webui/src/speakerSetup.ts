@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
+import { NO_ANSWER, post } from './api'
 import { keep, usePoll } from './usePoll'
+import { useSteps } from './useSteps'
 
 // The loudspeakers at the output, for a subwoofer or more than two of them: where
 // each is connected, its level and distance, the crossover and the upmix. The engine
@@ -35,38 +37,33 @@ const changed = (u: Setup, { speakers: some, subs: few, wires, ...c }: Change): 
 }
 // All wires as they are, with some changed: after that none of them moves by itself.
 export const wiresOf = (u: Setup, c: Wires = {}): Wires => ({ ...Object.fromEntries(rolesOf(u.layout, u.sub).map((r) => [r, u.speakers.find((s) => s.role === r)!.wires])), ...c })
-const SAME_MS = 800                                     // a slider that is dragged is one step for Undo
+const ROUTING = 'routing '                              // steps of the view Routing, which are kept elsewhere
 
 // place: another output has another setup. onBus: EQ and Routing have other channels now.
 export function useSpeakerSetup(visible: boolean, place: string, onBus: (bus: Bus, outs: Out[]) => void) {
-  const [state, setState] = useState<Setup | null>(null), [error, setError] = useState(''), [busy, setBusy] = useState(false), [steps, setSteps] = useState(0)
-  const now = useRef<Setup | null>(null), queue = useRef<Change[]>([]), sending = useRef(false), past = useRef<{ what: string; at: number; back: Change | (() => void) }[]>([])
+  const [state, setState] = useState<Setup | null>(null), [error, setError] = useState(''), [busy, setBusy] = useState(false), steps = useSteps()
+  const now = useRef<Setup | null>(null), queue = useRef<Change[]>([]), sending = useRef(false)
   const show = (u: Setup) => { now.current = u; setState(keep<Setup | null>(u)) }
   const take = (d: Partial<Setup>) => { if (Array.isArray(d.speakers)) { show({ subs: [], ...d } as Setup); onBus(d.bus ?? [], d.outs ?? []) } }
   usePoll<Partial<Setup>>('/api/speakers', 1000, visible && !busy, take)
-  useEffect(() => { past.current = []; setSteps(0) }, [place])
+  useEffect(() => steps.forget(), [place])
 
   const send = async () => {
     if (sending.current) return
     sending.current = true; setBusy(true); setError('')
     try {
       while (queue.current.length) {
-        const d = await fetch('/api/speakers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(queue.current.shift()) }).then((r) => r.json())
+        const d = await post('/api/speakers', queue.current.shift())
         if (d.error) { setError(d.error); queue.current = [] }
         if (!queue.current.length) take(d)              // until then there is something newer
       }
-    } catch { queue.current = []; setError('The VSC engine did not answer.') } finally { sending.current = false; setBusy(false) }
+    } catch { queue.current = []; setError(NO_ANSWER) } finally { sending.current = false; setBusy(false) }
   }
   const put = (c: Change) => {
     const last = queue.current.length - 1
     if (last >= 0 && about(queue.current[last]) === about(c)) queue.current[last] = c
     else queue.current.push(c)
     show(changed(now.current!, c)); send()
-  }
-  const step = (what: string, back: Change | (() => void)) => {
-    const t = Date.now(), top = past.current[past.current.length - 1]
-    if (top?.what === what && t - top.at < SAME_MS) top.at = t
-    else { past.current.push({ what, at: t, back }); setSteps(past.current.length) }
   }
   const change = (c: Change) => {
     const u = now.current
@@ -76,17 +73,17 @@ export function useSpeakerSetup(visible: boolean, place: string, onBus: (bus: Bu
       const back: Change = { ...old(rest, u), ...(speakers && { speakers: speakers.map((s) => old(s, u.speakers.find((x) => x.role === s.role))) }),
         ...(subs && { subs: subs.map((s) => old(s, u.subs.find((x) => x.channel === s.channel) ?? { channel: s.channel, level: 0, delay: 0, phase: false, back: false })) }), ...(wires !== undefined && { wires: u.custom ? wiresOf(u) : null }) }
       // A wire is a step of its own, however quickly the next one follows.
-      step(wires !== undefined ? `wires ${steps} ${Date.now()}` : about(c), back)
+      steps.add(wires !== undefined ? `wires ${steps.count} ${Date.now()}` : about(c), () => put(back))
     }
     put(c)
   }
   return {
-    state, error, clearError: () => setError(''), change, canUndo: steps > 0,
-    step,                                               // for what Routing changes beside it
-    forget: () => { past.current = past.current.filter((p) => typeof p.back !== 'function'); setSteps(past.current.length) },
-    undo: () => { const p = past.current.pop(); setSteps(past.current.length); if (typeof p?.back === 'function') p.back(); else if (p) put(p.back) },
-    noise: (role: Role, channel?: number) => fetch('/api/speakers/noise', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role, channel }) })
-      .then((r) => r.json()).then((d) => setError(d.error ?? '')).catch(() => setError('The VSC engine did not answer.')),
+    state, error, clearError: () => setError(''), change, canUndo: steps.canUndo, undo: steps.undo,
+    step: (what: string, back: () => void) => steps.add(ROUTING + what, back),      // for what Routing changes beside it
+    reset: () => steps.forget(),
+    forget: () => steps.forget((what) => what.startsWith(ROUTING)),
+    // Whether it plays.
+    noise: (role: Role, channel?: number) => post('/api/speakers/noise', { role, channel }).then((d) => { setError(d.error ?? ''); return !d.error }, () => { setError(NO_ANSWER); return false }),
   }
 }
 export type SpeakerSetup = ReturnType<typeof useSpeakerSetup>

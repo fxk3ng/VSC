@@ -1,13 +1,11 @@
 // AutoEq headphone catalog: parametric-EQ profiles harvested from the AutoEq
 // project (https://github.com/jaakkopasanen/AutoEq, MIT), spanning every
 // measurement source (oratory1990, crinacle, Rtings, Super Review, …) so
-// headphones missing from any single source are still covered. Bundled offline
-// and refreshable at runtime via the "Update" button.
-//
-// The bundled snapshot is produced by scripts/build-autoeq-catalog.mjs; the
-// runtime updater below performs the identical harvest against GitHub and
-// caches the result in localStorage (falling back to the bundled snapshot).
+// headphones missing from any single source are still covered. VSC comes with the
+// list as scripts/build-autoeq-catalog.mjs has collected it; "Update list" collects
+// it again and keeps it in this browser.
 
+import { github } from './api'
 import { Band, FilterType, intToType } from './dsp'
 
 // The bundled snapshot ships as a static asset (public/autoeqCatalog.json) and
@@ -76,74 +74,61 @@ export function modelToBands(m: AutoEqModel, mkId: () => number): Band[] {
   }))
 }
 
-// ---- persistence ----------------------------------------------------------
-// Prefer a locally-cached (updated) catalog; otherwise fetch the bundled asset.
+// ---- where the list comes from ---------------------------------------------
+// Prefer the one that was updated here; otherwise the one VSC came with.
 export async function loadCatalog(): Promise<AutoEqCatalog> {
   try {
-    const cached = localStorage.getItem(LS_KEY)
-    if (cached) {
-      const c = JSON.parse(cached) as AutoEqCatalog
-      if (c?.models?.length) return c
-    }
-  } catch { /* corrupt cache → fall through to the bundled asset */ }
+    const kept = JSON.parse(localStorage.getItem(LS_KEY) ?? '') as AutoEqCatalog
+    if (kept?.models?.length) return kept
+  } catch { /* none, or damaged */ }
   try {
-    const c = (await (await fetch(CATALOG_URL)).json()) as AutoEqCatalog
+    const c = await (await fetch(CATALOG_URL)).json() as AutoEqCatalog
     if (c?.models?.length) return c
-  } catch { /* asset missing/offline → empty catalog */ }
+  } catch { /* see EMPTY_CATALOG */ }
   return EMPTY_CATALOG
 }
-function saveCatalog(c: AutoEqCatalog) {
-  try { localStorage.setItem(LS_KEY, JSON.stringify(c)) } catch { /* quota — keep in memory */ }
+
+type Tree = { tree: { path: string; sha: string; type: string }[]; truncated?: boolean }
+async function ghTree(sha: string, recursive = false): Promise<Tree> {
+  const r = await github(`https://api.github.com/repos/${REPO}/git/trees/${sha}${recursive ? '?recursive=1' : ''}`)
+  const d = r.ok ? await r.json() as Tree : null
+  if (!d?.tree || d.truncated) throw new Error('GitHub did not send the whole list')
+  return d
 }
 
-// ---- runtime updater (same harvest as the build script) -------------------
-async function ghTree(sha: string, recursive = false) {
-  const url = `https://api.github.com/repos/${REPO}/git/trees/${sha}${recursive ? '?recursive=1' : ''}`
-  const r = await fetch(url)
-  if (!r.ok) throw new Error(`GitHub API ${r.status} — ${r.status === 403 ? 'rate limited, try later' : r.statusText}`)
-  return r.json() as Promise<{ tree: { path: string; sha: string; type: string }[]; truncated?: boolean }>
-}
-
-// Re-harvest every source from GitHub, cache it, and return it. onProgress is
-// called with (fetched, total) as files stream in.
+// Collects every source from GitHub again, as the build script does. A list with holes
+// is worse than an old one, so it is all or nothing. onProgress: files read, of how many.
+const AT_ONCE = 16
 export async function updateCatalog(onProgress?: (done: number, total: number) => void): Promise<AutoEqCatalog> {
-  const root = await ghTree('master')
-  const resultsSha = root.tree.find((e) => e.path === 'results')?.sha
-  if (!resultsSha) throw new Error('results/ not found in repo')
-  const results = await ghTree(resultsSha)
-  const sources = results.tree.filter((e) => e.type === 'tree')
+  const results = (await ghTree('master')).tree.find((e) => e.path === 'results')?.sha
+  if (!results) throw new Error('the list was not found')
 
   const profiles: { src: string; model: string; cat: string; rig: string; rawPath: string }[] = []
-  for (const s of sources) {
-    const tree = await ghTree(s.sha, true)
-    for (const e of tree.tree) {
+  for (const s of (await ghTree(results)).tree.filter((e) => e.type === 'tree'))
+    for (const e of (await ghTree(s.sha, true)).tree) {
       if (e.type !== 'blob' || !e.path.endsWith('ParametricEQ.txt')) continue
       const parts = e.path.split('/')
-      const { cat, rig } = classify(parts.slice(0, -2).join(' '))
-      profiles.push({ src: s.path, model: parts[parts.length - 2], cat, rig, rawPath: `${s.path}/${e.path}` })
+      profiles.push({ src: s.path, model: parts[parts.length - 2], ...classify(parts.slice(0, -2).join(' ')), rawPath: `${s.path}/${e.path}` })
     }
-  }
 
-  const raw = `https://raw.githubusercontent.com/${REPO}/master/results`
-  const models: (AutoEqModel | null)[] = new Array(profiles.length)
-  let i = 0, done = 0
-  const CONCURRENCY = 16
-  await Promise.all(Array.from({ length: CONCURRENCY }, async () => {
-    while (i < profiles.length) {
-      const idx = i++
-      const p = profiles[idx]
-      const text = await (await fetch(`${raw}/${encodeURI(p.rawPath)}`)).text()
-      const { pre, f } = parseParametricEq(text)
-      models[idx] = f.length ? { n: p.model, src: p.src, rig: p.rig, cat: p.cat, pre, f } : null
-      onProgress?.(++done, profiles.length)
-    }
-  }))
-
-  const clean = (models.filter(Boolean) as AutoEqModel[])
-    .sort((a, b) => a.n.localeCompare(b.n) || a.src.localeCompare(b.src))
-  const catalog: AutoEqCatalog = {
-    generatedAt: new Date().toISOString().slice(0, 10), count: clean.length, models: clean,
+  const models: AutoEqModel[] = []
+  let next = 0, done = 0, gone = 0, stopped = false
+  const work = async () => {
+    try {
+      while (next < profiles.length && !stopped) {
+        const { rawPath, model, ...p } = profiles[next++], r = await github(`https://raw.githubusercontent.com/${REPO}/master/results/${encodeURI(rawPath)}`)
+        const { pre, f } = r.ok ? parseParametricEq(await r.text()) : { pre: 0, f: [] }
+        if (!r.ok) gone++
+        if (f.length) models.push({ n: model, ...p, pre, f })
+        if (!stopped) onProgress?.(++done, profiles.length)
+      }
+    } catch (x) { stopped = true; throw x }
   }
-  saveCatalog(catalog)
+  await Promise.all(Array.from({ length: AT_ONCE }, work))
+  if (!models.length || gone > profiles.length / 100) throw new Error('GitHub did not send the whole list')      // a few are links that lead nowhere
+
+  models.sort((a, b) => a.n.localeCompare(b.n) || a.src.localeCompare(b.src))
+  const catalog: AutoEqCatalog = { generatedAt: new Date().toISOString().slice(0, 10), count: models.length, models }
+  try { localStorage.setItem(LS_KEY, JSON.stringify(catalog)) } catch { /* too large for this browser: until the page is closed */ }
   return catalog
 }

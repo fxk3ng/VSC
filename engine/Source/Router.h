@@ -151,7 +151,12 @@ public:
                 acc[p.out] += x * smIn[(size_t) p.in] * vscIn[p.in][n];
             }
             for (int o = 0; o < numOut; ++o)
+            {
+                // Something that is no number, as a faulty app can send it, would stay in the filters
+                // behind for good. Nor is 80 dB above full scale a sound.
+                if (! (std::fabs (acc[o]) < 1.0e4f)) acc[o] = 0.0f;
                 if (out[o] != nullptr) out[o][n] = sumOnly ? acc[o] : acc[o] * smOut[(size_t) o] * smMaster;
+            }
         }
     }
 

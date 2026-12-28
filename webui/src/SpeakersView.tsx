@@ -27,20 +27,23 @@ const Slide = (p: { name: string; title: string; value: number; min: number; max
     <input type="range" className="fader" min={p.min} max={p.max} step={p.step} value={p.value} disabled={p.disabled} aria-valuetext={p.text ?? `${p.value} ${p.unit}`} onChange={(x) => p.onSet(+x.target.value)} />
     <b>{p.text ?? `${p.value} ${p.unit}`}</b></label>
 )
+const NOISE_MS = 1200                                   // as in SpeakerNoise.h
 const CUTS = [40, 50, 60, 70, 80, 90, 100, 110, 120, 150, 200]
 
 export default function SpeakersView({ e }: { e: Engine }) {
   const { state: u, change, error, noise } = e.setup, box = useRef<HTMLDivElement>(null), [sel, setSel] = useState<Role>('C')
   const roles = u ? rolesOf(u.layout, u.sub) : [], open = roles.includes(sel) ? sel : 'L'
+  const [check, setCheck] = useState(false), [asked, setAsked] = useState<Role | null>(null), [lit, setLit] = useState<Role | null>(null)
   useEffect(() => { if (u && !roles.includes(sel)) setSel('L') }, [u?.layout, u?.sub])
+  useEffect(() => { if (!lit) return; const t = setTimeout(() => setLit(null), NOISE_MS); return () => clearTimeout(t) }, [lit])
   if (!u) return <p className="empty">Loading…</p>
 
   // many: more than two loudspeakers. plain: two, and nothing to set up between them.
   const many = e.listening.now === 'multichannel', plain = !many && !u.sub, upmix = many && u.upmix
-  const s = u.speakers.find((x) => x.role === open)!, device = e.devices.find((d) => d.uid === e.output), quiet = u.solo
+  const s = u.speakers.find((x) => x.role === open)!, device = e.devices.find((d) => d.uid === e.output), quiet = lit ?? u.solo
   const wires = (r: Role) => u.speakers.find((x) => x.role === r)!.wires, bass = u.sub && wires('Sub').length > 0, several = u.subs.length > 1
   const set = (c: object) => change({ speakers: [{ role: open, ...c }] })
-  const label = (c: number) => { const n = device?.channelNames?.[c - 1]; return `${c}${n && !/^\d+$/.test(n) ? `: ${n}` : ''}` }
+  const nameOf = (c: number) => { const n = device?.channelNames?.[c - 1]; return n && !/^\d+$/.test(n) ? n : '' }, label = (c: number) => `${c}${nameOf(c) && `: ${nameOf(c)}`}`
   const channels = Array.from({ length: u.outputs }, (_, i) => i + 1), free = channels.filter((c) => !roles.some((r) => wires(r).includes(c)))
   // One loudspeaker on each channel: the two swap. Else this one just goes there.
   const connect = (c: number) => {
@@ -48,6 +51,15 @@ export default function SpeakersView({ e }: { e: Engine }) {
     if (c && other && !u.shared && s.wires.length === 1) to[other] = s.wires
     change({ wires: wiresOf(u, to) })
   }
+  // The channel check: a click on a loudspeaker opens it as always, and it makes a noise.
+  const pick = async (r: Role) => {
+    setSel(r)
+    if (!check) return
+    setAsked(r); setLit(null)
+    if (wires(r).length && await noise(r)) setLit(r)
+  }
+  const heard = !check ? 'Hear which loudspeaker is on which channel.' : e.monitor.mute ? 'Mute is on, so nothing plays.' : !asked || !roles.includes(asked) ? 'Click a loudspeaker to hear it.'
+    : !wires(asked).length ? `${NAMES[asked]} is not connected.` : plain && e.monitor.mono ? 'Mono is on, so both play.' : `${NAMES[asked]}: channel ${wires(asked).map((c) => `${c}${nameOf(c) && ` (${nameOf(c)})`}`).join(' and ')}`
   const setSubs = (to: number[]) => change({ wires: wiresOf(u, { Sub: [...to].sort((a, b) => a - b) }) })
   const setSub = (channel: number, c: Partial<Sub>) => change({ subs: [{ channel, ...c }] })
   return (<>
@@ -63,19 +75,20 @@ export default function SpeakersView({ e }: { e: Engine }) {
     {!plain && <div className="tools head"><Tabs label="Set up" value={e.setupFrom.tab} onPick={(tab) => e.setSetupFrom((s) => ({ ...s, tab }))} options={[['edit', 'By hand', 'Set everything yourself'], ['measured', 'From a measurement', 'Levels, distances and bass from a measurement of all loudspeakers']]} /></div>}
     {!plain && e.setupFrom.tab === 'measured' ? <SystemSetup e={e} u={u} /> : <section className="panel settings measure upmix" aria-label="Loudspeakers"><div className="beside">
       <div className="draw">
+        <div className="line check"><Btn on={check} onClick={() => { setCheck(!check); setAsked(null) }} title="A short noise from the loudspeaker you click">Channel check</Btn><span className="hint" role="status">{heard}</span></div>
         <div className="around" ref={box} role="group" aria-label="The loudspeakers from above">
           <svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="41" />{roles.some((r) => r[0] === 'T') && <circle cx="50" cy="50" r="21" strokeDasharray="1.4 1.4" />}
             <g className="seat"><circle cx="50" cy="50" r="3" /><path d="M48.6 47.2l1.4 -1.8l1.4 1.8" /></g></svg>
           {roles.map((r) => {
             const { x, y } = spot(r, u.layout === '7'), c = wires(r), on = c.length > 2 ? `${c.length} ch` : c.join('+') || '–'
             return <button type="button" key={r} className={`speaker ${quiet && quiet !== r ? 'quiet' : ''} ${quiet === r ? 'alone' : ''} ${r[0] === 'T' ? 'top' : ''}`} aria-pressed={r === open} aria-label={NAMES[r]} title={`${NAMES[r]}, ${c.length ? `channel ${c.join(', ')}` : 'not connected'}`}
-              style={{ left: `${x}%`, top: `${y}%` }} onClick={() => setSel(r)}><strong>{r}</strong><span className="dim">{on}</span><i><i data-m={r} /></i></button>
+              style={{ left: `${x}%`, top: `${y}%` }} onClick={() => pick(r)}><strong>{r}</strong><span className="dim">{on}</span><i><i data-m={r} /></i></button>
           })}
         </div>
         <Levels bus={u.bus} box={box} />
         {many && u.shared && <p className="hint" role="status">{layoutName(u.layout, u.sub)} has {roles.length} signals. {device?.name ?? 'This output'} has {u.outputs} channel{u.outputs === 1 ? '' : 's'}, {u.outputs < 2 ? 'it needs two.' : <>so they share {u.outputs === 2 ? 'them' : 'two'}{upmix && ': that sounds like the original. Surround above 100 % adds room sound'}. <Btn look="small" onClick={() => e.setView('routing')}>Show in Routing</Btn></>}</p>}
       </div>
-      {plain ? <div><h3>Left and right</h3><p>They play directly. Correct them in EQ, balance them in Routing.</p><p className="hint">With a subwoofer (2.1), its crossover, levels and distances are set here.</p></div> : <div>
+      {plain ? <div><h3>Left and right</h3><p>They play directly. Correct them in EQ, connect and balance them in Routing.</p><p className="hint">With a subwoofer (2.1), its crossover, levels and distances are set here.</p></div> : <div>
         {many && <><h3 className="line">Upmix<Switch label="Upmix on" title="Switch it off to hear the difference (B)" on={u.upmix} onChange={(v) => change({ upmix: v })} /></h3>
           <Slide name="Centre" title="How much of what both sides share, such as voices, moves into the centre" unit="%" min={0} max={100} step={1} value={Math.round(u.centre * 100)} disabled={!upmix || u.layout === '4'} onSet={(v) => change({ centre: v / 100 })} />
           <Slide name="Surround" title="How much room sound moves to the sides, the back and the top" unit="%" min={0} max={200} step={1} value={Math.round(u.surround * 100)} disabled={!upmix || u.layout === '3'} onSet={(v) => change({ surround: v / 100 })} />

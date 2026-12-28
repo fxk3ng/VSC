@@ -36,12 +36,12 @@ test('blue is only what is on: where you are is marked in white', async ({ page 
     .map((b) => b.getAttribute('aria-label') ?? b.textContent!.trim()))
   const accent = await page.evaluate(() => { const d = document.createElement('i'); d.style.color = 'var(--accent)'; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c })
   expect(accent).toBe('rgb(124, 196, 255)')                                    // else blue() would find nothing
-  expect(await blue()).toEqual(['2.0 / 2.1', 'Loudspeaker on', 'Band 1 on'])        // what plays, its stage, its band
+  await expect.poll(blue).toEqual(['2.0 / 2.1', 'Loudspeaker on', 'Band 1 on'])        // what plays, its stage, its band
   await page.getByRole('switch', { name: 'Loudspeaker on' }).uncheck()
-  expect(await blue()).toEqual(['2.0 / 2.1', 'Band 1 on'])
+  await expect.poll(blue).toEqual(['2.0 / 2.1', 'Band 1 on'])
   for (const tab of ['Database', 'Your presets', 'Measurement']) {
     await page.getByRole('tab', { name: tab }).click()
-    expect(await blue(), tab).toEqual(['2.0 / 2.1'])
+    await expect.poll(blue, tab).toEqual(['2.0 / 2.1'])
   }
 })
 

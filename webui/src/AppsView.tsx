@@ -3,7 +3,7 @@ import { gainToPos, posToGain } from './RoutingView'
 import { Glide } from './meters'
 import BrowserPlugin from './BrowserPlugin'
 import { Btn, Check, ConfirmBtn, DbInput, Icon, NumField } from './ui'
-import { AppEntry, BrowserTab, Engine, Role, levels } from './useEngine'
+import { AppEntry, BrowserTab, Engine, Role, levels, tabKey } from './useEngine'
 import { useStable } from './usePoll'
 
 // Which app row a browser extension's tabs belong under. Keys are what the
@@ -70,7 +70,7 @@ const Fader = (p: { gain: number; label: string; title: string; max?: number; on
 function TrackInfo(p: { tab?: boolean; art: string; title: string; artist: string; album: string; kind?: string; sampleRate?: number; bitRate?: number; duration?: number }) {
   const tags = [p.sampleRate && `${+(p.sampleRate / 1000).toFixed(1)} kHz`, p.bitRate && `${p.bitRate} kbps`, p.kind].filter(Boolean)
   return (
-    <div className={`track-info ${p.tab ? 'tab' : ''}`}>
+    <div className={`track-info ${p.tab ? 'sub' : ''}`}>
       {p.art && <img src={p.art} alt="" onError={(e) => { e.currentTarget.style.visibility = 'hidden' }} />}
       <div className="who"><span className="name"><span>{p.title}</span>{p.artist && <span className="dim"> · <span>{p.artist}</span></span>}{p.album && <span className="dim"> · <span>{p.album}</span></span>}</span></div>
       {tags.map((t) => <span key={String(t)} className="tag">{t}</span>)}
@@ -134,7 +134,7 @@ const TabRow = memo(function TabRow({ t, browser, vol, browserRole, onRole, onVo
 }) {
   const name = t.title || t.url
   return (<>
-    <div className="app tab" data-browser={browser} data-tab={t.id}>
+    <div className="app sub" data-browser={browser} data-tab={t.id}>
       <div className="who">
         <span className="caret" />
         {t.icon ? <img src={t.icon} alt="" onError={(e) => { e.currentTarget.style.visibility = 'hidden' }} /> : <span className="noicon" />}
@@ -211,7 +211,7 @@ export default function AppsView({ e }: { e: Engine }) {
             <AppRow a={a} gain={e.gainOverrides[a.id] ?? a.gain} count={tabs.length ? `${tabs.length} tab${tabs.length > 1 ? 's' : ''}` : np ? '♪' : ''} folded={folded} role={e.appRole(a.bundleId)} onRole={onRole}
               onFold={onFold} onGain={onGain} onMute={onMute} onTransport={onTransport} />
             {!folded && np && <TrackInfo {...np} />}
-            {!folded && b && tabs.map((t) => <TabRow key={t.id} t={t} browser={b.browser} vol={e.tabVolOverrides[t.id] ?? t.volume} browserRole={b.roles ?? b.current ? e.appRole(a.bundleId) : null} onRole={onTabRole} onVolume={onVolume} onCommand={onCommand} />)}
+            {!folded && b && tabs.map((t) => <TabRow key={t.id} t={t} browser={b.browser} vol={e.tabVolOverrides[tabKey(b.browser, t.id)] ?? t.volume} browserRole={b.roles ?? b.current ? e.appRole(a.bundleId) : null} onRole={onTabRole} onVolume={onVolume} onCommand={onCommand} />)}
           </div>
         )
       })}

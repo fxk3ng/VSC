@@ -61,6 +61,6 @@ export default function UpmixRouting({ e, routing, device }: { e: Engine; routin
       ? <RoutingView key="signals" config={signals} onChange={onSignals} side="out" sourceTitle={upmix ? 'Signals of the upmix' : 'A signal for each loudspeaker'} destTitle={device} sources={names} outputs={u.outs.map((o) => outName(o.channel))} lines={lines.out}
         solo={{ now: u.solo ? roles.indexOf(u.solo) : -1, pick: (i) => change({ solo: u.solo === roles[i] ? null : roles[i] }) }} hint={u.outputs > u.outs.length ? 'Channels above these can be chosen in Loudspeakers.' : undefined} />
       : <RoutingView key="front" config={front} onChange={onFront} side="out" sourceTitle="VSC channels, filled by your apps" destTitle={upmix ? 'Upmix' : 'Signals'} fixed={fixed} outputs={names} lines={lines.in} strips={false}
-        hint={upmix ? 'Left and right are spread over all signals. What goes to another one is added to it.' : fixed ? 'Without the upmix, each channel of an app goes to its own loudspeaker.' : 'The subwoofer gets the bass of left and right by itself.'} />}
+        hint={upmix ? 'Left and right are spread over all signals. What goes to another one is added to it.' : fixed ? 'Without the upmix, each channel of an app goes to its own loudspeaker.' : 'The subwoofer gets its bass from left and right by itself.'} />}
   </>)
 }

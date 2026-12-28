@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.1.0
+
+### New
+- A tour through VSC: it lights up one part after the other, and you can try it right there. It is offered once, and is under Settings > About.
+- Channel check under Loudspeakers: switch it on, click a loudspeaker in the drawing, and it makes a short noise. Also with two loudspeakers.
+- Undo in Routing also for headphones and 2.0, and for the microphone.
+- When something cannot be done, VSC says so. An output or a microphone that cannot be opened says why.
+- The bar at the top stays there when you scroll, and fits in one line. A calmer look and shorter hints.
+
+### Fixed
+- An app that you had just quit could be started again by VSC.
+- An app that was turned down could be at full volume for a moment when it started another process, as browsers do.
+- After moving two faders in Apps quickly one after the other, the last value of the first one was lost.
+- Undo and **B** could change something that was not on the screen.
+- The right mouse button disconnected wires in Routing and moved points in the EQ.
+- In a narrow window, the tabs of a browser covered each other in Apps.
+- After VSC had started again, an open browser page kept showing what was set before.
+- One damaged sample from a plugin or an app could silence a filter until the next start.
+- A mistake in one view no longer empties the whole window, and damaged preset or measurement files are kept within limits.
+- With two loudspeakers, the drawing shows the channels they are really connected to in Routing.
+- An update no longer interrupts all sound of the Mac if the sound device in it is the same.
+- Browser plugin: the icon of a page is tried again if it could not be loaded, and old ones no longer pile up in memory.
+
+### Lighter
+- The list of headphones is loaded when you open it, and the spectrum rests while nobody looks at it.
+
 ## 1.0.0
 
 First public release.

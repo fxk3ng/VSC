@@ -1,7 +1,8 @@
 #!/bin/bash
 # macOS loads sound devices only when its sound service starts. Restart it only for a
 # new driver: with every restart the service can get slower, see docs/DEVELOPMENT.md.
-now=$(/usr/bin/shasum -a 256 < "${3%/}/Library/Audio/Plug-Ins/HAL/VSC.driver/Contents/MacOS/VSC")
-[ "$now" = "$(/bin/cat "$(dirname "$0")/before" 2>/dev/null)" ] && /usr/bin/pgrep -qf 'Core Audio Driver \(VSC\.driver\)' && exit 0
+# The version counts, not the file: that one is different after every build, because of its signature.
+now=$(/usr/bin/defaults read "${3%/}/Library/Audio/Plug-Ins/HAL/VSC.driver/Contents/Info" CFBundleShortVersionString)
+[ -n "$now" ] && [ "$now" = "$(/bin/cat "$(dirname "$0")/before" 2>/dev/null)" ] && /usr/bin/pgrep -qf 'Core Audio Driver \(VSC\.driver\)' && exit 0
 /usr/bin/killall coreaudiod
 exit 0

@@ -28,7 +28,12 @@ function makeEnv (flavour, { tabs, throwSyncOn = [], rejectOn = [], hangOn = [] 
   const env = {
     errors: [], posts: [], tabs,
     console: { log () {}, error (...a) { env.errors.push(a.join(' ')) } },
-    fetch: async (_u, opt) => {
+    fetch: async (url, opt) => {
+      if (!opt) {                                                          // a picture
+        (env.icons ??= []).push(url)
+        if (env.noIcons) throw new Error('offline')
+        return { ok: true, headers: { get: () => 'image/png' }, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer }
+      }
       env.posts.push(JSON.parse(opt.body))
       if (env.down) throw new Error('VSC is not running')
       return { ok: true, json: async () => ({ commands: env.commands?.splice(0) ?? [], duck: env.duck ?? [], ...env.reply }) }
@@ -330,6 +335,28 @@ for (const flavour of ['firefox', 'chrome']) {
   check('counts media inside a shadow root', r.count === 1, JSON.stringify(r))
   check('sees shadow-root media playing', r.playing === true)
   check('always reports an icon to fall back on', !!r.icon)
+}
+
+for (const flavour of ['chrome', 'firefox']) {
+  console.log(`\n${flavour}: the pictures of the tabs`)
+  const wait = () => new Promise((r) => setTimeout(r, 5))
+  const env = makeEnv(flavour, { tabs: [{ id: 1, audible: true, title: 'A', favIconUrl: 'https://a.example/i.png' }, { id: 2, audible: true, title: 'B', favIconUrl: 'data:image/png;base64,AAAA' }] })
+  const icon = (id) => env.posts.filter((p) => p.tabs).at(-1)?.tabs.find((t) => t.id === id)?.icon
+  await tick(flavour, env, 2); await wait(); await tick(flavour, env, 2)
+  check('fetched once and sent along', icon(1) === 'data:image/png;base64,AQID' && env.icons.length === 1, `${icon(1)} ${env.icons}`)
+  check('one that is there already is not fetched', icon(2) === 'data:image/png;base64,AAAA')
+
+  env.noIcons = true; env.tabs[0].favIconUrl = 'https://a.example/new.png'
+  await tick(flavour, env, 2); await wait(); await tick(flavour, env, 3)
+  check('one that cannot be had is not asked for all the time', env.icons.length === 2 && icon(1) === '', `${env.icons} ${icon(1)}`)
+  env.noIcons = false; env.later = 6 * 60 * 1000
+  await tick(flavour, env, 2); await wait(); await tick(flavour, env, 2)
+  check('but again after a while', env.icons.length === 3 && icon(1) === 'data:image/png;base64,AQID', `${env.icons} ${icon(1)}`)
+
+  for (let i = 0; i < 260; i++) { env.tabs[0].favIconUrl = `https://a.example/${i}.png`; await tick(flavour, env); await wait() }
+  env.tabs[0].favIconUrl = 'https://a.example/new.png'; const n = env.icons.length
+  await tick(flavour, env); await wait()
+  check('and old ones are not kept for ever', env.icons.length === n + 1, `${env.icons.length - n}`)
 }
 
 const both = ['chrome', 'firefox'].map((f) => fs.readFileSync(path.join(root, `${f}-extension`, 'meter.js'), 'utf8'))

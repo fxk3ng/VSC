@@ -48,7 +48,7 @@ export default function RoomPlan({ room, place, ghost, marks = [], edit, name = 
   const latest = useRef({ room, place, k, w, edit }); latest.current = { room, place, k, w, edit }
   const at = (e: React.PointerEvent) => { const r = svg.current!.getBoundingClientRect(), z = r.width / latest.current.w; return [(e.clientX - r.left) / z, (e.clientY - r.top) / z] }       // z: see Zoom.tsx
   const grab = (what: Hold['what']) => !edit ? {} : {
-    onPointerDown: (e: React.PointerEvent) => { 
+    onPointerDown: (e: React.PointerEvent) => {
       if (e.button) return
       flushSync(() => (document.activeElement as HTMLElement | null)?.blur?.())                     // a number that was typed, but not yet confirmed, counts first
       const [x, y] = at(e), { room, place, k } = latest.current

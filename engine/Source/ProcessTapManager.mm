@@ -1,6 +1,7 @@
 #include "ProcessTapManager.h"
 #include "CoreAudioUtil.h"
 #include "PeakMeter.h"
+#include "SharedList.h"
 #include "TabLevels.h"
 #include "StereoRing.h"
 
@@ -192,28 +193,9 @@ struct ProcessTapManager::Impl
     std::thread worker;
     std::atomic<bool> running { false };
 
-    // The audio thread must never contend with the control thread for this list.
-    // It used to try_lock and, on failure, mix NOTHING for that buffer - so a
-    // brief lock while one app's fader crossed unity produced a full buffer of
-    // silence for EVERY controlled app. That is the cross-app dropout: moving
-    // one slider audibly interrupted a different app.
-    //
-    // The control side keeps the authoritative list under mixMtx and publishes an
-    // immutable snapshot; the audio thread reads the current snapshot with a
-    // single atomic load and no lock. Snapshots rotate through a small ring and
-    // each one keeps its Entries alive, so a reader holding a slightly stale
-    // snapshot is still safe. Publishing only happens when an app enters or
-    // leaves the mix, i.e. rarely.
-    struct MixSnapshot
-    {
-        std::vector<std::shared_ptr<Entry>> keep;      // owns the entries while live
-        std::array<Entry*, 64> ptr {};
-        int n = 0;
-    };
-    static constexpr int kSnapshots = 4;
-    MixSnapshot snaps[kSnapshots];
-    std::atomic<int> liveSnap { 0 };                   // index the audio thread reads
-    int nextSnap = 0;                                  // control side only
+    // What the audio thread mixes. It never waits for it: a lock that is held for a
+    // moment, while the fader of one app crosses 0 dB, would be a gap in all others.
+    SharedList<Entry> mix;
 
     // The one table of app gains, keyed by bundle ID: loaded from disk, kept up to
     // date by every fader move, and what is saved. An app that starts later, or
@@ -245,17 +227,6 @@ struct ProcessTapManager::Impl
     std::mutex mixMtx;                                 // guards mixList (control side only)
     std::vector<std::shared_ptr<Entry>> mixList;       // controlled apps to mix into the output
 
-    // Call with mixMtx held, from the control queue only.
-    void publishMix()
-    {
-        nextSnap = (nextSnap + 1) % kSnapshots;
-        auto& s = snaps[nextSnap];
-        s.keep = mixList;
-        s.n = (int) std::min (mixList.size(), s.ptr.size());
-        for (int i = 0; i < s.n; ++i) s.ptr[(size_t) i] = mixList[(size_t) i].get();
-        liveSnap.store (nextSnap, std::memory_order_release);
-    }
-
     Impl()
     {
         if (@available (macOS 14.4, *)) available = std::getenv ("VSC_TEST_NO_AUDIO") == nullptr;
@@ -267,7 +238,7 @@ struct ProcessTapManager::Impl
                 while (running.load()) { rebuild(); std::this_thread::sleep_for (std::chrono::milliseconds (1500)); }
             });
             duckWorker = std::thread ([this] {
-                while (running.load()) { duckTick(); std::this_thread::sleep_for (std::chrono::milliseconds (16)); }
+                while (running.load()) std::this_thread::sleep_for (std::chrono::milliseconds (duckTick() ? 16 : 100));
             });
         }
     }
@@ -287,7 +258,7 @@ struct ProcessTapManager::Impl
         if (duckWorker.joinable()) duckWorker.join();
 
         // 2. Stop the audio thread pulling from the rings before anything is freed.
-        { std::lock_guard<std::mutex> lk (mixMtx); mixList.clear(); publishMix(); }
+        { std::lock_guard<std::mutex> lk (mixMtx); mixList.clear(); mix.publish (mixList); }
 
         // 3. Take ownership of the entries away from getApps()/setGain().
         std::vector<std::shared_ptr<Entry>> all;
@@ -443,6 +414,7 @@ struct ProcessTapManager::Impl
                     float g = raw->lastGain;
                     raw->lastGain = target;
                     constexpr int kChunk = 512;
+                    constexpr float kTooMuch = 1.0e4f;
                     float mixL[kChunk], mixR[kChunk];
                     float peak = 0.0f, sum = 0.0f;
                     for (int start = 0; start < frames; start += kChunk)
@@ -459,6 +431,8 @@ struct ProcessTapManager::Impl
                             }
                             g += step;                         // no steps in the gain
                             sl *= g; sr *= g;
+                            if (! (std::fabs (sl) < kTooMuch)) sl = 0.0f;      // also what is not a number:
+                            if (! (std::fabs (sr) < kTooMuch)) sr = 0.0f;      // it would stay in the averages
                             mixL[f] = sl; mixR[f] = sr;
                             peak = std::max (peak, std::max (std::fabs (sl), std::fabs (sr)));
                             sum += sl * sl + sr * sr;
@@ -490,7 +464,7 @@ struct ProcessTapManager::Impl
         const bool present = it != mixList.end();
         if (on == present) return;                     // no change, no republish
         if (on) mixList.push_back (e); else mixList.erase (it);
-        publishMix();
+        mix.publish (mixList);
     }
 
     // ---- enumeration (worker thread) ----------------------------------------
@@ -586,6 +560,7 @@ struct ProcessTapManager::Impl
                 if (p->pid == (int) owner)
                 {
                     e->gain.store (p->gain.load());
+                    e->duck.store (p->duck.load());
                     e->heardAt.store (p->heardAt.load());
                     e->controlled.store (p->controlled.load());
                     carried = true;
@@ -602,6 +577,7 @@ struct ProcessTapManager::Impl
                     e->controlled.store (writerRunning.load());
                 }
             }
+            e->lastGain = e->gain.load() * e->duck.load();       // not from 0 dB down: that would be heard
             next.push_back (e);
             fresh.push_back (e);
         }
@@ -622,7 +598,8 @@ struct ProcessTapManager::Impl
         });
     }
 
-    void duckTick()
+    // Returns whether there is something to do: switched on, or on the way back to 0 dB.
+    bool duckTick()
     {
         const double now = CFAbsoluteTimeGetCurrent();
         DuckConfig cfg;
@@ -650,6 +627,7 @@ struct ProcessTapManager::Impl
         const float aCoef = 1.0f - std::exp (-dt / (std::max (1.0f, cfg.attackMs)  / 1000.0f));
         const float rCoef = 1.0f - std::exp (-dt / (std::max (1.0f, cfg.releaseMs) / 1000.0f));
 
+        bool moving = false;
         for (auto& e : es)
         {
             // Only slaves are ducked, and nothing when the feature is off (target
@@ -664,8 +642,10 @@ struct ProcessTapManager::Impl
                 if (std::fabs (next - targetDuck) < 0.001f) next = targetDuck;
                 e->duck.store (next);
                 applyControl (e);
+                moving = true;
             }
         }
+        return cfg.enabled || moving;
     }
 
     bool isDucking()
@@ -875,9 +855,7 @@ struct ProcessTapManager::Impl
 
     void mixInto (float* left, float* right, int n) noexcept
     {
-        // Lock-free: one acquire load, then straight into the rings.
-        const auto& s = snaps[(size_t) liveSnap.load (std::memory_order_acquire)];
-        for (int i = 0; i < s.n; ++i) s.ptr[(size_t) i]->ring.popAdd (left, right, n);
+        mix.forEach ([&] (Entry& e) { e.ring.popAdd (left, right, n); });
     }
 };
 
@@ -885,7 +863,6 @@ struct ProcessTapManager::Impl
 ProcessTapManager::ProcessTapManager() : impl (std::make_unique<Impl>()) {}
 ProcessTapManager::~ProcessTapManager() = default;
 bool ProcessTapManager::isAvailable() const                     { return impl->available; }
-void ProcessTapManager::refresh()                               { /* driven by the worker thread */ }
 std::vector<ProcessTapManager::App> ProcessTapManager::getApps() { return impl->getApps(); }
 std::string ProcessTapManager::getIcon (uint32_t id) { return impl->getIcon (id); }
 void ProcessTapManager::setGain (uint32_t id, float gain)       { impl->setGain (id, gain); }

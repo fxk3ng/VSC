@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from 'react'
 import { Card } from './Chain'
-import { Btn } from './ui'
+import { Btn, CopyBtn } from './ui'
 import type { Engine } from './useEngine'
 import type { ChainId } from './usePlugins'
 
@@ -8,10 +8,10 @@ import type { ChainId } from './usePlugins'
 
 // Some problems end with a command for the Terminal.
 function Problem({ name, text }: { name: string; text: string }) {
-  const [why, command] = text.split(/: (?=xattr )/), [copied, setCopied] = useState(false)
+  const [why, command] = text.split(/: (?=xattr )/)
   return (<>
     <p><b>{name}</b>: {why}{command && ':'}</p>
-    {command && <p className="command"><code>{command}</code> <Btn look="small" onClick={() => navigator.clipboard?.writeText(command).then(() => setCopied(true), () => {})}>{copied ? 'Copied' : 'Copy'}</Btn></p>}
+    {command && <p className="command"><code>{command}</code> <CopyBtn text={command} /></p>}
   </>)
 }
 
@@ -37,7 +37,7 @@ export default function PluginPanel({ e, chain }: { e: Engine; chain: ChainId })
       <h2>{s.name || 'No plugin'}</h2>{s.maker && <span className="dim">{s.maker}</span>}
       <div className="acts">
         <Btn look="plain" disabled={!s.id || !!starting} onClick={() => act.use(chain, '', '')} title="Takes the plugin out. Its settings are kept">Remove plugin</Btn>
-        <Btn disabled={!s.undo || !!starting} onClick={() => act.undo(chain)} title={s.undo ? (s.undo.id ? `Bring back ${s.undo.name}, with its settings (⌘Z)` : 'Take the plugin out again (⌘Z)') : 'Nothing to undo. Changes in the window of the plugin are its own business'}>Undo</Btn>
+        <Btn disabled={!s.undo || !!starting} onClick={() => act.undo(chain)} title={s.undo ? (s.undo.id ? `Bring back ${s.undo.name}, with its settings (⌘Z)` : 'Take the plugin out again (⌘Z)') : 'Nothing to undo. What you change in the window of the plugin stays'}>Undo</Btn>
         <Btn look={s.loaded ? 'go' : ''} disabled={!s.loaded || !!starting} onClick={() => act.window(chain)} title={s.loaded ? 'The controls of the plugin, in a window of its own' : 'Choose a plugin first'}>{e.remote.local === false ? 'Open window on the Mac' : 'Open window'}</Btn>
       </div>
     </div>

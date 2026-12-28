@@ -190,7 +190,7 @@ const OWN = 0.7
 export function explain(r: Room, t: Trial): Found[] {
   const all = t.early.filter((e) => e.db > LIMIT).flatMap((e): Found[] => {
     const near = bounces(r, t.place, e.side).map((b) => ({ b, off: Math.abs(b.ms - e.ms) })).sort((a, b) => a.off - b.off)[0]
-    const from = near.off < (e.ms < OWN ? 0.12 : 0.25 + 0.04 * e.ms) ? near.b : null
+    const from = near && near.off < (e.ms < OWN ? 0.12 : 0.25 + 0.04 * e.ms) ? near.b : null
     return from || e.ms >= OWN ? [{ ...e, sides: [e.side], far: e.ms / 1000 * SOUND, from }] : []
   })
   const out: Found[] = []

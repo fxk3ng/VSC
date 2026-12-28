@@ -141,7 +141,12 @@ export default function RoutingView({ config, onChange, side, sourceTitle, destT
     drag.current = null
     setCursor(null)
   }
-  const pull = (e: React.PointerEvent, from: number) => { drag.current = { kind: 'wire', from }; setCursor(at(e)); svg.current!.setPointerCapture(e.pointerId) }
+  // Only the main button: the menu of the other one must not disconnect anything.
+  const pull = (e: React.PointerEvent, from: number) => {
+    if (e.button) return false
+    drag.current = { kind: 'wire', from }; setCursor(at(e)); svg.current!.setPointerCapture(e.pointerId)
+    return true
+  }
 
   // Keyboard patching: Enter on a source, arrows choose the target, Enter connects
   // or disconnects, Escape ends.
@@ -173,7 +178,7 @@ export default function RoutingView({ config, onChange, side, sourceTitle, destT
       <line x1={x - 9} x2={x + 9} y1={gainToY(1, f)} y2={gainToY(1, f)} stroke="var(--dim)" />
       <g tabIndex={0} role="slider" aria-label={`${name} volume`} aria-valuemin={MIN_DB} aria-valuemax={MAX_DB} aria-valuenow={g <= 0.0004 ? MIN_DB : +(20 * Math.log10(g)).toFixed(1)}
         aria-valuetext={g <= 0.0004 ? 'off' : `${gainDb(g)} dB`} style={{ cursor: 'ns-resize' }} onKeyDown={(e) => faderKey(e, a, i)} onDoubleClick={reset}
-        onPointerDown={(e) => { drag.current = { kind: 'fader', area: a, idx: i }; e.currentTarget.setPointerCapture(e.pointerId) }}>
+        onPointerDown={(e) => { if (e.button) return; drag.current = { kind: 'fader', area: a, idx: i }; e.currentTarget.setPointerCapture(e.pointerId) }}>
         <rect x={x - 15} y={y - 7} width={30} height={14} rx={3} fill="#dfe1e3" /><line x1={x - 15} x2={x + 15} y1={y} y2={y} stroke="#33363a" strokeWidth={2} />
       </g>
       <foreignObject x={x - 27} y={f.db} width={54} height={28}>
@@ -202,7 +207,7 @@ export default function RoutingView({ config, onChange, side, sourceTitle, destT
         <Levels side={side} ins={ins} outs={outs} master={strips ? master : null} lines={lines} />
         {ins.flatMap((x1, i) => outs.map((x2, o) => config.matrix[i]?.[o] && (
           <path key={`${i}-${o}`} data-wire={`${i}-${o}`} d={path(x1, IN.node, x2, OUT.node)} fill="none" stroke={blocked[o] ? 'var(--dim)' : 'var(--accent)'} strokeDasharray={blocked[o] ? '3 7' : undefined} strokeWidth={2.6} style={{ cursor: fixed ? undefined : 'grab' }}
-            onPointerDown={fixed ? undefined : (e) => { wire(i, o, false); pull(e, i) }} />)))}
+            onPointerDown={fixed ? undefined : (e) => { if (pull(e, i)) wire(i, o, false) }} />)))}
         {drag.current?.kind === 'wire' && cursor && <path d={path(ins[drag.current.from], IN.node, cursor.x, cursor.y)} fill="none" stroke="#fff" strokeWidth={2.6} strokeDasharray="6 4" />}
         {pick && <path d={path(ins[pick.from], IN.node, outs[pick.to], OUT.node)} fill="none" stroke="#fff" strokeWidth={2.6} strokeDasharray="6 4" pointerEvents="none" />}
         {ins.map((x, i) => (

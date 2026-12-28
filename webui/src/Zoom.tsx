@@ -13,7 +13,7 @@ let percent = stored()
 const root = document.documentElement
 const layout = () => {
   const w = window.innerWidth / (percent / 100)
-  root.toggleAttribute('data-narrow', w <= 900); root.toggleAttribute('data-wide', w >= 1380)
+  root.toggleAttribute('data-narrow', w <= 900); root.toggleAttribute('data-wide', w >= 1460)
 }
 const apply = () => {
   root.style.setProperty('zoom', String(percent / 100))

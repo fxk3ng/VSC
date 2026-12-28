@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { RoutingConfig } from './RoutingView'
-import { keep, usePoll, useStable } from './usePoll'
+import { get, Later, post as send } from './api'
+import { keep, useStable } from './usePoll'
+import { useApps } from './useApps'
+import { useDevices } from './useDevices'
+import { useSteps } from './useSteps'
 import { Band, intToLfoShape, intToType, lfoShapeToInt, typeToInt } from './dsp'
 import { AutoEqFilter, AutoEqModel, EMPTY_CATALOG, loadCatalog, modelLabel, modelToBands, updateCatalog } from './autoeq'
 import { baseOf, CHANGED, measuredWith, NO_ROOM, NONE, TAIL, useLibrary } from './library'
@@ -8,11 +12,13 @@ import { usePlugins } from './usePlugins'
 import { Bus, Out, useSpeakerSetup } from './speakerSetup'
 import { fetchLoudspeaker, fetchLoudspeakers, Loudspeaker, storedLoudspeakers } from './loudspeakers'
 
-// Everything the UI knows about the engine: state, polling and commands. The
-// views only draw it.
+// Everything the page knows about the engine: state, polling and commands. The
+// views only draw it. Here: what shapes the sound, and which view shows it. The
+// devices are in useDevices.ts, apps and browser tabs in useApps.ts.
 
-export type InputDevice = { name: string; uid: string; inputChannels: number }
-export type Device = { name: string; uid: string; channels: number; isAggregate: boolean; channelNames?: string[] }
+export type { InputDevice, Device, Monitor, Feedback } from './useDevices'
+export { levels, tabKey } from './useApps'
+export type { AppEntry, Browser, BrowserTab, Ducking, NowPlaying, Role, TabMeta } from './useApps'
 
 // active: -1 = Global, 0..N-1 = output channel
 export type Rack = { global: Band[]; channels: Band[][]; trimDb?: number }   // trimDb <= 0: headroom for boosts
@@ -36,20 +42,6 @@ const inUse = (l: ListeningState) => `${l.now} ${l[l.now]?.channel ?? 0}`
 const NOT_KEPT = { device: '', deviceName: '', label: '' }
 const NOTHING: ListeningState = { now: 'headphones', headphones: NOT_KEPT, loudspeakers: NOT_KEPT, multichannel: NOT_KEPT }
 
-export type Monitor = { mono: boolean; dim: boolean; mute: boolean }
-export type Feedback = { enabled: boolean; active: boolean; frequency: number; reductionDb: number }
-export type Ducking = { enabled: boolean; db: number; attackMs: number; releaseMs: number; triggers: string[]; exempt?: string[] }
-// Ducking: while a master plays, the slaves get quieter. 'none' is left alone.
-export type Role = 'master' | 'slave' | 'none'
-export type AppEntry = { id: number; pid: number; name: string; bundleId: string; icon: string; gain: number; inUse?: boolean   // inUse: it plays, or did in the last minutes
-                  transport: 'full' | 'playpause' | 'setup' | 'extension' | 'mediakey' | 'none' }
-export type TabMeta = { title: string; artist: string; album: string; art: string }
-export type BrowserTab = { id: number; title: string; url: string; icon: string; audible: boolean
-                    muted: boolean; playing: boolean; volume: number; inUse?: boolean; meta?: TabMeta | null; role?: Role }   // role: only if it differs from the browser's
-export type Browser = { browser: string; tabs: BrowserTab[]; current?: boolean; roles?: boolean }   // of its plugin: the newest one; can duck
-export type NowPlaying = { id: number; title: string; artist: string; album: string; art: string
-                    kind: string; playing: boolean; sampleRate: number; bitRate: number
-                    duration: number; position: number }
 export type RackData = { global?: ServerBand[]; channels?: ServerBand[][]; numChannels?: number; trimDb?: number; on?: boolean; room?: RackData & { on?: boolean; label?: string } }
 // The output has two stages: 'out' for the headphones or loudspeakers (and taste),
 // 'room' for the room. The microphone has one.
@@ -66,21 +58,8 @@ type Snapshot = { out: Rack; label: string; room: Rack; roomLabel: string }
 const count = (r: Rack) => r.global.length + r.channels.reduce((n, c) => n + c.length, 0)
 const same = (a: Rack, b: Rack) => JSON.stringify([a.global, a.channels, a.trimDb ?? 0]) === JSON.stringify([b.global, b.channels, b.trimDb ?? 0])
 
-type Mixer = { available: boolean; accessibility: boolean; apps: AppEntry[]; loaded: boolean }
-
-// Live levels of apps ("<id>") and tabs ("<browser>:<id>"). null: it plays, but nobody
-// knows how loud. The meters draw them directly, without React.
-export const levels = { now: {} as Record<string, number | null>, listeners: new Set<() => void>() }
-
-// While a fader is dragged the UI shows its own value; drop it once the engine
-// reports the same.
-const settled = (own: Record<number, number>, reported: (readonly [number, number])[]) => {
-  const done = reported.filter(([id, v]) => id in own && Math.abs(own[id] - v) < 0.01)
-  if (!done.length) return own
-  const next = { ...own }
-  for (const [id] of done) delete next[id]
-  return next
-}
+const stored = (key: string) => { try { return localStorage.getItem(key) } catch { return null } }
+const store = (key: string, v: string) => { try { localStorage.setItem(key, v) } catch { /* asked again next time */ } }
 
 export function useEngine() {
   const [showSetup, setShowSetup] = useState(false)
@@ -106,41 +85,28 @@ export function useEngine() {
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [showOut, setShowOut] = useState(tabDefaults(-1))
   const [connected, setConnected] = useState<boolean | null>(null)   // null: not known yet
-  const [devices, setDevices] = useState<Device[]>([])
-  const [output, setOutput] = useState('')
-  const [switching, setSwitching] = useState(false)
-  // Input-processing engine (physical mic -> input EQ/mix -> VSC). '' = off.
-  const [inputDevices, setInputDevices] = useState<InputDevice[]>([])
-  const [inputUid, setInputUid] = useState('')
-  const [inputSwitching, setInputSwitching] = useState(false)
-  // Audio format (sample rate + buffer size) + a collapsible settings panel.
-  const [audio, setAudio] = useState<{ sampleRate: number; bufferSize: number; sampleRates: number[]; bufferSizes: number[] }>({ sampleRate: 0, bufferSize: 0, sampleRates: [], bufferSizes: [] })
+  // What went wrong with something that was just clicked. Without an engine nothing works, and the page says so anyway.
+  const [problem, setProblem] = useState(''), reachable = useRef(true)
+  reachable.current = connected !== false
+  const report = (x: unknown) => { if (reachable.current) setProblem(x instanceof Error ? x.message : String(x)) }
   const [showSettings, setShowSettings] = useState(false)
-  const [remote, setRemote] = useState<{ remote: boolean; ip: string; port: number; urls: string[]; local?: boolean; notice?: string; version?: string; autoProfiles?: boolean }>({ remote: false, ip: '', port: 8777, urls: [], autoProfiles: true })
-  const [monitor, setMonitor] = useState<Monitor>({ mono: false, dim: false, mute: false })
-  const [feedback, setFeedback] = useState<Feedback>({ enabled: true, active: false, frequency: 0, reductionDb: 0 })
-  const [mic, setMic] = useState<{ on: boolean; blocked: boolean[] }>({ on: false, blocked: [] })
-  const [ducking, setDucking] = useState<Ducking>({ enabled: false, db: 20, attackMs: 80, releaseMs: 400, triggers: [] })
-  // Scenes: one-tap recall of per-app gains + ducking.
-  const [scenes, setScenes] = useState<string[]>([])
-  const [activeScene, setActiveScene] = useState('')
-  const [sceneName, setSceneName] = useState('')
+  const dev = useDevices(showSettings || view === 'mic', report, () => { loadIn(); setActive(-1) }), { output, setOutput, setSwitching } = dev
+  const apps = useApps(view === 'apps', report)
   // Live-signal visualization mode. Off by default so the spectrum isn't polled/
   // rendered at ~24 Hz unless the user wants it. Persisted across reloads.
   const [viz, setVizState] = useState<'off' | 'wave' | 'bars'>(() => {
-    const v = typeof localStorage !== 'undefined' ? localStorage.getItem('vsc.viz') : null
+    const v = stored('vsc.viz')
     return v === 'wave' || v === 'bars' ? v : 'off'
   })
-  const setViz = (v: 'off' | 'wave' | 'bars') => { setVizState(v); try { localStorage.setItem('vsc.viz', v) } catch { /* ignore */ } }
+  const setViz = (v: 'off' | 'wave' | 'bars') => { setVizState(v); store('vsc.viz', v) }
   const [presets, setPresets] = useState<string[]>([])
   const [presetError, setPresetError] = useState('')
   // Presets also hold routing and the microphone EQ, but nobody expects that of a headphone.
-  const [presetAll, setPresetAllState] = useState(() => { try { return localStorage.getItem('vsc.presetAll') === '1' } catch { return false } })
-  const setPresetAll = (on: boolean) => { setPresetAllState(on); try { localStorage.setItem('vsc.presetAll', on ? '1' : '') } catch { /* asked again next time */ } }
+  const [presetAll, setPresetAllState] = useState(() => stored('vsc.presetAll') === '1')
+  const setPresetAll = (on: boolean) => { setPresetAllState(on); store('vsc.presetAll', on ? '1' : '') }
   const [activePreset, setActivePreset] = useState('')   // label of the loaded preset/headphone, per device
   const lastProfileDevice = useRef('')
   const lastListening = useRef('')
-  const [listenError, setListenError] = useState('')
   const [speakers, setSpeakers] = useState(storedLoudspeakers)
   const [speakerMsg, setSpeakerMsg] = useState('')
   const [speakerBusy, setSpeakerBusy] = useState(false)
@@ -155,39 +121,6 @@ export function useEngine() {
   const toUse = useRef<{ out?: string; room?: string } | null>(null)
   // The view Loudspeakers: set up by hand, or from a measurement of all of them, and which one.
   const [setupFrom, setSetupFrom] = useState<{ tab: 'edit' | 'measured'; name: string | null }>({ tab: 'edit', name: null })
-  // `transport`: 'full' = scriptable app (real per-app play/pause/skip),
-  // 'playpause' = browser driven via injected JS (per-app, but no next/prev),
-  // 'setup' = browser whose JS-from-Apple-Events bridge is off, 'mediakey' =
-  // system media keys (hit the current "now playing" app, NOT necessarily this
-  // one), 'none' = no transport path. The last two fall back to muting.
-  const [appMixer, setAppMixer] = useState<Mixer>(
-    { available: false, accessibility: false, apps: [], loaded: false })
-  // Browser tabs, reported by the VSC extension. Per-tab volume can only happen
-  // inside the browser — the OS sees one mixed stream per browser process.
-  // No per-tab level: measuring one meant tapping the page's audio through
-  // WebAudio, which cost a sampler in every playing page and still could not be
-  // trusted, since browsers expose cross-origin media as silence.
-  const [tabs, setTabs] = useState<Browser[]>([])
-  // Which browsers have their tab list folded away. Keyed by browser, persisted:
-  // a collapsed app that springs open on every reload is just noise.
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
-    try { return JSON.parse(localStorage.getItem('vsc.tabsCollapsed') || '{}') } catch { return {} }
-  })
-  const toggleCollapsed = (browser: string) => {
-    setCollapsed((c) => {
-      const n = { ...c, [browser]: !c[browser] }
-      try { localStorage.setItem('vsc.tabsCollapsed', JSON.stringify(n)) } catch {}
-      return n
-    })
-  }
-  // What player apps are currently playing. Only apps with an AppleScript
-  // dictionary can answer at all, and what they expose differs: Music gives real
-  // format data, Spotify gives none. Web players are covered by `meta` on a tab.
-  const [nowPlaying, setNowPlaying] = useState<NowPlaying[]>([])
-  const [tabVolOverrides, setTabVolOverrides] = useState<Record<number, number>>({})
-  const tabVolTimer = useRef<number | null>(null)
-  const [gainOverrides, setGainOverrides] = useState<Record<number, number>>({})   // smooth dragging
-  const appGainTimer = useRef<number | null>(null)
   const [bypassOut, setBypassOut] = useState(false)   // transient A/B, per side
   const [bypassIn, setBypassIn] = useState(false)
   const [routingOut, setRoutingOut] = useState<RoutingConfig | null>(null)
@@ -196,7 +129,7 @@ export function useEngine() {
   const postTimer = useRef<number | null>(null)
   const pending = useRef<Partial<Record<Stage, Record<string, unknown>>>>({})
   const eqSent = useRef({ n: 0, busy: 0 })            // so that an answer from before an EQ change is not taken for the news
-  const routeTimer = useRef<number | null>(null)
+  const [later] = useState(() => new Later(40))
   // Undo stack of whole-rack snapshots. A continuous gesture (e.g. dragging a
   // point) collapses into one step: we only checkpoint when a change begins
   // more than COALESCE_MS after the previous one.
@@ -232,10 +165,16 @@ export function useEngine() {
 
   const pushRouting = (c: RoutingConfig) => {
     setRoutingCur(c)
-    if (routeTimer.current) window.clearTimeout(routeTimer.current)
-    routeTimer.current = window.setTimeout(() => {
-      fetch(routingUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(c) }).catch(() => {})
-    }, 40)
+    later.put(routingUrl, () => { send(routingUrl, c).then((d) => { if (d.error) report(d.error) }, report) })
+  }
+  // The same as a step for Undo. The output has its own list, together with the loudspeakers (setup.step).
+  const micSteps = useSteps()
+  const stepRouting = (c: RoutingConfig) => {
+    if (!routing) return
+    const at = (a: { gain: number; phase: boolean }[], b: typeof a) => a.findIndex((x, i) => x !== b[i])
+    const what = c.matrix !== routing.matrix ? `wire ${Date.now()}` : c.inputs !== routing.inputs ? `input ${at(c.inputs, routing.inputs)}` : c.outputs !== routing.outputs ? `output ${at(c.outputs, routing.outputs)}` : 'master'
+    ;(side === 'in' ? micSteps.add : setup.step)(what, () => pushRouting(routing))
+    pushRouting(c)
   }
 
   const conv = (arr: ServerBand[] = []): Band[] => arr.map((b) => ({
@@ -265,99 +204,62 @@ export function useEngine() {
     if (s === was) return
     lastBus.current = s; setBus(b); setOuts(o)
     if (was === null) return
-    fetch('/api/eq').then((r) => r.json()).then((d) => { if (d.numChannels) setNumChannels(d.numChannels) }).catch(() => {})
+    get('/api/eq').then((d) => { if (d.numChannels) setNumChannels(d.numChannels) }).catch(() => {})
     loadRoutingOut()
   }
   const setup = useSpeakerSetup(!phones && view !== 'apps' && view !== 'mic', `${output} ${listening.now}`, takeBus)
 
-  const loadRoutingOut = () => { fetch('/api/routing').then((r) => r.json()).then((d: RoutingConfig) => setRoutingOut(d)).catch(() => {}) }
-  const loadEq = () => fetch('/api/eq').then((r) => r.json()).then((d) => { applyOut(d); setBypassOut(d.bypass ?? d.on === false); return d })
-  useEffect(() => {
-    loadEq().then((d) => { setActivePreset(d.preset ?? ''); setConnected(true) }).catch(() => setConnected(false)).finally(() => setLoaded(true))
-    fetch('/api/eq/in').then((r) => r.json()).then((d) => { applyIn(d); setBypassIn(!!d.bypass) }).catch(() => {})
-    fetch('/api/presets').then((r) => r.json()).then((d) => setPresets(d.presets ?? [])).catch(() => {})
-    fetch('/api/audio-settings').then((r) => r.json()).then(setAudio).catch(() => {})
-    fetch('/api/monitor').then((r) => r.json()).then(setMonitor).catch(() => {})
-    fetch('/api/settings').then((r) => r.json()).then((d) => {
-      setRemote(d)
-      if (d.ducking) setDucking(d.ducking)
-    }).catch(() => {})
-    loadRoutingOut()
-    fetch('/api/routing/in').then((r) => r.json()).then((d: RoutingConfig) => setRoutingIn(d)).catch(() => {})
-    loadCatalog().then(setCatalog)
-  }, [])
+  const loadRoutingOut = () => { get<RoutingConfig>('/api/routing').then(setRoutingOut).catch(() => {}) }
+  const loadRoutingIn = () => { get<RoutingConfig>('/api/routing/in').then(setRoutingIn).catch(() => {}) }
+  const loadEq = () => get('/api/eq').then((d) => { applyOut(d); setBypassOut(d.bypass ?? d.on === false); return d })
+  const loadIn = () => { get('/api/eq/in').then((d) => { applyIn(d); setBypassIn(!!d.bypass) }).catch(() => {}); loadRoutingIn() }
+  const loadAll = () => {
+    loadIn(); loadRoutingOut()
+    get('/api/presets').then((d) => setPresets(d.presets ?? [])).catch(() => {})
+    dev.load().then((d) => { if (d.ducking) apps.setDucking(d.ducking) }).catch(() => {})
+    return loadEq().then((d) => setActivePreset(d.preset ?? ''))
+  }
+  useEffect(() => { loadAll().then(() => setConnected(true)).catch(() => setConnected(false)).finally(() => setLoaded(true)) }, [])
 
-  // Quick, so that a howl warning appears promptly.
-  usePoll<Feedback>('/api/feedback', 700, true, (d) => setFeedback(keep(d)))
+  // 2 MB, so only for those who look into it.
+  const database = phones && view === 'eq' && part === 'device' && tabOf.device === 'database'
+  const [catalogMissing, setCatalogMissing] = useState(false)
+  useEffect(() => { if (database && !catalog.models.length) loadCatalog().then((c) => { setCatalog(c); setCatalogMissing(!c.models.length) }) }, [database])
 
   // The active output and its preset. When the device changes (headphones plugged
   // in, say, and auto-profiles swaps the EQ), curve and name both follow. This
   // poll is also the heartbeat behind the connection state, so it needs to see
   // failures.
   useEffect(() => {
-    let alive = true
-    const pull = () => { const { n } = eqSent.current, busy = eqSent.current.busy > 0 || postTimer.current !== null; return fetch('/api/output-profile').then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json() }).then((d) => {
+    let alive = true, lost = false
+    const pull = () => { const { n } = eqSent.current, busy = eqSent.current.busy > 0 || postTimer.current !== null; return get('/api/output-profile').then((d) => {
       if (!alive) return
       setConnected(true)
+      // It was started again, and may have come up with something else.
+      if (lost) { lost = false; setProblem(''); setup.reset(); loadAll().catch(() => {}); lib.refresh().catch(() => {}) }
       const dev = d.device ?? '', now = d.listening ? inUse(d.listening) : ''
       if (d.listening) setListening(keep({ ...NOTHING, ...d.listening }))
       if ((lastProfileDevice.current && dev !== lastProfileDevice.current) || (lastListening.current && now !== lastListening.current)) {
         loadEq().catch(() => {}); loadRoutingOut()
-        fetch('/api/output-devices').then((r) => r.json()).then((o) => setOutput(o.current ?? '')).catch(() => {})
+        get('/api/output-devices').then((o) => setOutput(o.current ?? '')).catch(() => {})
       }
       lastProfileDevice.current = dev
       lastListening.current = now
       takeBus(d.bus, d.outs)
       if (!busy && n === eqSent.current.n) setActivePreset(d.preset ?? '')
-    }).catch(() => { if (alive) setConnected(false) }) }
+    }).catch(() => { if (alive) { lost = true; setConnected(false) } }) }
     pull()
     const h = window.setInterval(pull, 1500)
     return () => { alive = false; window.clearInterval(h) }
   }, [])
 
-  // Devices can come and go by themselves, so the pickers follow the engine.
-  usePoll<{ devices?: Device[]; current?: string }>('/api/output-devices', 2000, !switching,
-    (d) => { setDevices(keep(d.devices ?? [])); setOutput(d.current ?? '') })
-  usePoll<{ devices?: InputDevice[]; current?: string }>('/api/input-devices', 2000, !switching && !inputSwitching,
-    (d) => { setInputDevices(keep(d.devices ?? [])); setInputUid(d.current ?? '') })
-
-  // The engine ends listening to the microphone by itself when a device changes.
-  usePoll<{ on?: boolean; blocked?: boolean[] }>('/api/mic-monitor', 1000, showSettings || view === 'mic',
-    (d) => setMic(keep({ on: !!d.on, blocked: d.blocked ?? [] })))
-
-  // Scenes and which one is active: the mark goes away as soon as a fader moves.
-  usePoll<{ scenes?: string[]; active?: string }>('/api/scenes', 1200, view === 'apps',
-    (d) => { setScenes(keep(d.scenes ?? [])); setActiveScene(d.active ?? '') })
-
-  // Slower than the mixer: each query costs Apple events.
-  usePoll<{ apps?: NowPlaying[] }>('/api/now-playing', 1000, view === 'apps', (d) => setNowPlaying(keep(d.apps ?? [])))
-
-  // Tabs reported by the browser extensions; quicker once there are any.
-  const hasTabs = tabs.some((b) => b.tabs.length > 0)
-  usePoll<{ browsers?: Browser[] }>('/api/browser/tabs', hasTabs ? 300 : 1000, view === 'apps', (d) => {
-    const list = d.browsers ?? []
-    setTabs(keep(list))
-    setTabVolOverrides((o) => settled(o, list.flatMap((b) => b.tabs.map((t) => [t.id, t.volume] as const))))
-  })
-
-  usePoll<{ levels?: Record<string, number | null> }>('/api/app-mixer/levels', 40, view === 'apps', (d) => {
-    levels.now = d.levels ?? {}
-    for (const f of levels.listeners) f()
-  })
-  usePoll<{ available?: boolean; accessibility?: boolean; apps?: (AppEntry & { level: number })[] }>('/api/app-mixer',
-    500, view === 'apps', (d) => {
-      const apps = (d.apps ?? []).map(({ level: _, ...a }) => a)
-      setAppMixer(keep<Mixer>({ available: !!d.available, accessibility: !!d.accessibility, apps, loaded: true }))
-      setGainOverrides((o) => settled(o, apps.map((a) => [a.id, a.gain] as const)))
-    })
-
-  // Keyboard: ⌘Z/Ctrl+Z reverts the last EQ change; "B" toggles EQ bypass for a
-  // quick A/B. Both skip while typing in a field; a switch or slider that was just used is none.
+  // ⌘Z takes back the last change of what is shown, "B" switches it off and on to compare. Not
+  // while typing in a field; a switch or slider that was just used is none.
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
       if ((e.target as Element | null)?.matches?.('input:not([type=range], [type=checkbox]), select, textarea')) return
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z') { e.preventDefault(); undoRef.current(); return }
-      if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'b') { e.preventDefault(); bypassRef.current() }
+      if (!e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'b') { e.preventDefault(); bypassRef.current() }
     }
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
@@ -376,9 +278,11 @@ export function useEngine() {
     else if (p.room) jobs.push(['/api/eq/room', p.room])
     if (p.in) jobs.push(['/api/eq/in', p.in])
     eqSent.current.busy++
-    return Promise.all(jobs.map(([url, body]) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })))
-      .then(() => setConnected(true)).catch(() => setConnected(false)).finally(() => { eqSent.current.busy--; eqSent.current.n++ })
+    return Promise.all(jobs.map(([url, body]) => send(url, body)))
+      .then((d) => { setConnected(true); const e = d.find((x) => x.error); if (e) report(e.error) }).catch(() => setConnected(false)).finally(() => { eqSent.current.busy--; eqSent.current.n++ })
   }
+  const flushNow = useStable(() => { if (postTimer.current) flush() })
+  useEffect(() => { window.addEventListener('pagehide', flushNow); return () => window.removeEventListener('pagehide', flushNow) }, [])
   // Without `on` the switch of the stage stays as it is.
   const post = (to: Stage, next: Rack, label = '', on?: boolean) => {
     const body = { global: next.global.map(toServer), channels: next.channels.map((c) => c.map(toServer)) }
@@ -444,7 +348,9 @@ export function useEngine() {
     const sec = changed < 0 ? prev.global : (prev.channels[changed] ?? [])
     setSelectedId(sec.some((b) => b.id === selectedId) ? selectedId : (sec[0]?.id ?? null))
   }
-  undoRef.current = view === 'speakers' || (view === 'routing' && bus.length) ? setup.undo : pluginOpen ? () => plugins.undo(pluginOpen) : undo
+  // Only what is shown: what a step did somewhere else would go unnoticed.
+  undoRef.current = pluginOpen ? () => plugins.undo(pluginOpen) : view === 'speakers' || view === 'routing' ? setup.undo
+    : view === 'mic' && micPart === 'routing' ? micSteps.undo : view === 'eq' || view === 'mic' ? undo : () => {}
 
   const patchBand = (id: number, patch: Partial<Band>) =>
     push(bands.map((b) => (b.id === id ? { ...b, ...patch } : b)))
@@ -461,10 +367,14 @@ export function useEngine() {
   const toggleBypass = (on?: boolean, which: Stage = at) => {
     on ??= !bypassed[which]
     setBypass(on, which)
-    fetch({ in: '/api/eq/in/bypass', out: '/api/eq/bypass', room: '/api/eq/room/bypass' }[which], { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }) })
-      .then((r) => r.json()).then((d) => setBypass(!!d.bypass, which)).catch(() => {})
+    send({ in: '/api/eq/in/bypass', out: '/api/eq/bypass', room: '/api/eq/room/bypass' }[which], { on })
+      .then((d) => { if (d.error) report(d.error); else setBypass(!!d.bypass, which) }, (x) => { setBypass(!on, which); report(x) })
   }
-  const bypassRef = useRef(() => {}); bypassRef.current = () => (view === 'speakers' && listening.now === 'multichannel' ? setup.change({ upmix: !setup.state?.upmix }) : pluginOpen ? plugins.setOn(pluginOpen, !plugins.state[pluginOpen].on) : toggleBypass())
+  const bypassRef = useRef(() => {}); bypassRef.current = () => {
+    if (pluginOpen) plugins.setOn(pluginOpen, !plugins.state[pluginOpen].on)
+    else if (view === 'eq' || view === 'mic') toggleBypass()
+    else if (view === 'speakers' && listening.now === 'multichannel') setup.change({ upmix: !setup.state?.upmix })
+  }
 
   const switchSection = (a: number) => {
     setActive(a)
@@ -483,10 +393,8 @@ export function useEngine() {
   const setView = (v: View) => {
     if ((v === 'mic') !== (view === 'mic')) { setActive(-1); setShowOut(tabDefaults(-1)); setSelectedId(null) }
     showView(v)
-    if (v === 'routing' || v === 'mic') {
-      const own = v === 'mic' ? '/api/routing/in' : '/api/routing'
-      fetch(own).then((r) => r.json()).then(v === 'mic' ? setRoutingIn : setRoutingOut).catch(() => {})
-    }
+    if (v === 'routing') loadRoutingOut()
+    if (v === 'mic') loadRoutingIn()
   }
 
   // Headphones have no room stage. This can also be changed from another window.
@@ -499,9 +407,8 @@ export function useEngine() {
   const savePreset = async (typed: string): Promise<string | null> => {
     const name = typed.replace(/["#@,;:<>*^|?\\/]/g, '').trim(); if (!name) return null
     if (postTimer.current) await flush()
-    const d = await fetch('/api/presets/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) })
-      .then((r) => (r.ok ? r.json() : null)).catch(() => null)
-    if (!d) return null
+    const d = await send('/api/presets/save', { name }).catch(() => null)
+    if (!d || d.error) return null
     setPresets(d.presets ?? [])
     if (!TAIL.test(activePreset)) post('out', rackOut, name)       // a measured one keeps the link to its measurement
     return name
@@ -509,26 +416,25 @@ export function useEngine() {
 
   // The pair of channels that plays now (its first one), 0 for all of them.
   const here = listening[listening.now], pair = here.device === output ? here.channel ?? 0 : 0
-  const playsOn = `${devices.find((d) => d.uid === output)?.name ?? ''}${pair ? ` ${pair}/${pair + 1}` : ''}`
+  const playsOn = `${dev.devices.find((d) => d.uid === output)?.name ?? ''}${pair ? ` ${pair}/${pair + 1}` : ''}`
 
   // Changes output, channels, EQ and name in one go. With `to`: only says where it
   // plays. Returns the EQ that is in use then, or null if it did not work.
   const listen = async (mode: Listening, to: { device?: string; channel?: number; recall?: boolean } = {}): Promise<Rack | null> => {
     settle.current?.()
     if (postTimer.current) await flush()                            // belongs to what is in use now
-    setListenError(''); setSwitching(true)
+    setProblem(''); setSwitching(true)
     try {
-      const r = await fetch('/api/listening', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode, ...to }) })
-      const d = await r.json()
+      const d = await send('/api/listening', { mode, ...to })
       if (d.listening) { setListening({ ...NOTHING, ...d.listening }); lastListening.current = inUse(d.listening) }
-      if (d.error || !r.ok) { setListenError(d.error ?? 'That did not work.'); return null }
+      if (d.error) { report(d.error); return null }
       if (d.device !== undefined) { setOutput(d.device); lastProfileDevice.current = d.device }
       setActivePreset(d.preset ?? '')
       loadRoutingOut()                                              // it may have fewer or more channels now
       if (!d.eq) return rackOut
       applyOut(d.eq)
       return rackFrom(d.eq)
-    } catch { setListenError('The VSC engine did not answer.'); return null } finally { setSwitching(false) }
+    } catch (x) { report(x); return null } finally { setSwitching(false) }
   }
 
   // You hear what you choose: loading turns the stage on.
@@ -589,169 +495,28 @@ export function useEngine() {
     if (postTimer.current) await flush()
     setPresetError('')
     const all = presetAll
-    const d = await fetch('/api/presets/load', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(all ? { name } : { name, only: 'eq' }) })
-      .then((r) => (r.ok ? r.json() : null)).catch(() => null)
-    if (!d) { setPresetError(`“${name}” could not be loaded.`); return }
+    const d = await send('/api/presets/load', all ? { name } : { name, only: 'eq' }).catch(() => null)
+    if (!d || d.error) { setPresetError(`“${name}” could not be loaded.`); return }
     remember(); eqSent.current.n++
     const next = rackFrom(d.eq ?? d)
     setRackOut(next); setBypassOut(false); setActivePreset(name)
     setActive(-1); setShowOut(tabDefaults(-1)); setSelectedId(next.global[0]?.id ?? null)
     if (!all) return
     if (d.routing) setRoutingOut(d.routing)
-    fetch('/api/eq/in').then((r) => r.json()).then(applyIn).catch(() => {})
-    fetch('/api/routing/in').then((r) => r.json()).then((rd: RoutingConfig) => setRoutingIn(rd)).catch(() => {})
+    setup.forget(); micSteps.forget()                                // their steps would bring back parts of what was before
+    loadIn()
   }
 
   const doUpdateCatalog = () => {
-    setUpdating(true); setUpdateMsg('updating…')
-    updateCatalog((done, total) => setUpdateMsg(`${done}/${total}`))
-      .then((c) => { setCatalog(c); setUpdateMsg(`updated · ${c.models.length} models`) })
-      .catch((e) => setUpdateMsg('failed: ' + e.message))
+    setUpdating(true); setUpdateMsg('Updating…')
+    updateCatalog((done, total) => setUpdateMsg(`Updating… ${Math.floor((100 * done) / total)} %`))
+      .then((c) => { setCatalog(c); setCatalogMissing(false); setUpdateMsg(`Up to date: ${c.models.length} headphones`) })
+      .catch((e) => setUpdateMsg(`Not updated: ${e.message}`))
       .finally(() => setUpdating(false))
   }
   const deletePreset = (name: string) => {
     if (!name) return
-    fetch('/api/presets/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) })
-      .then((r) => r.json()).then((d) => setPresets(d.presets ?? [])).catch(() => {})
-  }
-
-  const selectOutput = (uid: string) => {
-    setSwitching(true)
-    fetch('/api/output-device', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uid }) })
-      .then((r) => r.json()).then((d) => { setOutput(d.current ?? uid) }).catch(() => {}).finally(() => setSwitching(false))
-    fetch('/api/eq').then((r) => r.json()).then((d) => { if (d.numChannels) setNumChannels(d.numChannels) }).catch(() => {})
-  }
-
-  const selectInput = (uid: string) => {
-    setInputSwitching(true)
-    fetch('/api/input-device', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uid: uid || 'none' }) })
-      .then((r) => r.json()).then((d) => {
-        setInputUid(d.current ?? '')
-        // The device's channel count changed → refresh the input EQ/mixer so the
-        // channel tabs and mixer source strips match the new device.
-        fetch('/api/eq/in').then((r) => r.json()).then((e) => { applyIn(e); setActive(-1) }).catch(() => {})
-        fetch('/api/routing/in').then((r) => r.json()).then((rd: RoutingConfig) => setRoutingIn(rd)).catch(() => {})
-      }).catch(() => {}).finally(() => setInputSwitching(false))
-  }
-
-  const setAppGain = (id: number, gain: number) => {
-    setGainOverrides((o) => ({ ...o, [id]: gain }))   // optimistic, for smooth dragging
-    if (appGainTimer.current) window.clearTimeout(appGainTimer.current)
-    appGainTimer.current = window.setTimeout(() => {
-      fetch('/api/app-mixer/gain', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, gain }) }).catch(() => {})
-    }, 60)
-  }
-
-  // Mute keeps the volume in mind and brings it back.
-  const beforeMute = useRef<Record<number, number>>({})
-  const muteApp = (id: number, gain: number) => {
-    if (gain > 0.0001) { beforeMute.current[id] = gain; setAppGain(id, 0) }
-    else setAppGain(id, beforeMute.current[id] ?? 1)
-  }
-
-  // `browser` is required: tab ids are only unique within one browser, so
-  // without it a Chrome id could be applied to a Firefox tab.
-  const tabCommand = (browser: string, tabId: number,
-                      cmd: 'playpause' | 'volume' | 'mute' | 'activate', value = 0) => {
-    fetch('/api/browser/tab-command', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ browser, tabId, cmd, value }) }).catch(() => {})
-  }
-
-  const setTabVolume = (browser: string, tabId: number, v: number) => {
-    setTabVolOverrides((o) => ({ ...o, [tabId]: v }))   // optimistic, for smooth dragging
-    if (tabVolTimer.current) window.clearTimeout(tabVolTimer.current)
-    tabVolTimer.current = window.setTimeout(() => tabCommand(browser, tabId, 'volume', v), 60)
-  }
-
-  const appTransport = (id: number, cmd: 'playpause' | 'next' | 'prev') => {
-    fetch('/api/app-mixer/transport', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id, cmd }) }).catch(() => {})
-  }
-
-  // Media keys are dropped silently without Accessibility, so offer the grant.
-  const requestAccessibility = () => {
-    fetch('/api/app-mixer/accessibility', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {})
-  }
-
-  const applyAudio = (patch: Partial<{ sampleRate: number; bufferSize: number }>) => {
-    const body = { sampleRate: patch.sampleRate ?? audio.sampleRate, bufferSize: patch.bufferSize ?? audio.bufferSize }
-    setAudio((a) => ({ ...a, ...body }))   // optimistic
-    setSwitching(true)
-    fetch('/api/audio-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-      .then((r) => r.json()).then(setAudio).catch(() => {}).finally(() => setSwitching(false))
-  }
-
-  const setAutoProfiles = (on: boolean) => {
-    setRemote((r) => ({ ...r, autoProfiles: on }))   // optimistic
-    fetch('/api/settings/autoprofiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: on }) })
-      .then((r) => r.json()).then(setRemote).catch(() => {})
-  }
-
-  const setMonitorFlag = (patch: Partial<Monitor>) => {
-    setMonitor((m) => ({ ...m, ...patch }))   // optimistic
-    fetch('/api/monitor', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) })
-      .then((r) => r.json()).then(setMonitor).catch(() => {})
-  }
-
-  const setFeedbackProtect = (on: boolean) => {
-    setFeedback((f) => ({ ...f, enabled: on }))   // optimistic
-    fetch('/api/feedback', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: on }) })
-      .then((r) => r.json()).then((d) => setFeedback((f) => ({ ...f, ...d }))).catch(() => {})
-  }
-
-  const setMicMonitor = (on: boolean) => {
-    fetch('/api/mic-monitor', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }) })
-      .then((r) => r.json()).then((d) => setMic({ on: !!d.on, blocked: d.blocked ?? [] })).catch(() => {})
-  }
-
-  const saveDucking = (next: Ducking) => {
-    setDucking(next)   // optimistic
-    fetch('/api/settings/ducking', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(next) })
-      .then((r) => r.json()).then((d) => { if (d.ducking) setDucking(d.ducking) }).catch(() => {})
-  }
-  const saveScene = () => {
-    const name = sceneName.trim(); if (!name) return
-    fetch('/api/scenes/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) })
-      .then((r) => r.json()).then((d) => { setScenes(d.scenes ?? []); setActiveScene(d.active ?? ''); setSceneName('') }).catch(() => {})
-  }
-  const loadScene = (name: string) => {
-    setActiveScene(name)   // optimistic; the poll confirms/clears it
-    fetch('/api/scenes/load', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) })
-      .then(() => {
-        // The app mixer poll brings the recalled gains.
-        fetch('/api/settings').then((r) => r.json()).then((d) => { if (d.ducking) setDucking(d.ducking) }).catch(() => {})
-      }).catch(() => {})
-  }
-  const deleteScene = (name: string) => {
-    fetch('/api/scenes/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) })
-      .then((r) => r.json()).then((d) => { setScenes(d.scenes ?? []); setActiveScene(d.active ?? '') }).catch(() => {})
-  }
-
-  const appRole = (bundleId: string): Role => ducking.triggers.includes(bundleId) ? 'master' : ducking.exempt?.includes(bundleId) ? 'none' : 'slave'
-  // Naming a master is reason enough to switch ducking on.
-  const setAppRole = (bundleId: string, role: Role) => {
-    const but = (list: string[] = []) => list.filter((b) => b !== bundleId)
-    saveDucking({ ...ducking, enabled: ducking.enabled || role === 'master',
-      triggers: role === 'master' ? [...but(ducking.triggers), bundleId] : but(ducking.triggers),
-      exempt: role === 'none' ? [...but(ducking.exempt), bundleId] : but(ducking.exempt) })
-  }
-  // A tab follows its browser; only a role that differs is stored for it.
-  const setTabRole = (browser: string, tabId: number, role: Role, browserRole: Role) => {
-    const own = role === browserRole ? undefined : role
-    setTabs((l) => l.map((b) => (b.browser !== browser ? b : { ...b, tabs: b.tabs.map((t) => (t.id === tabId ? { ...t, role: own } : t)) })))
-    fetch('/api/browser/tab-role', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ browser, tabId, role: own ?? '' }) }).catch(() => {})
-    if (role === 'master' && !ducking.enabled) saveDucking({ ...ducking, enabled: true })
-  }
-
-  const newPairingToken = () => {
-    fetch('/api/settings/remote', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ newToken: true }) })
-      .then((r) => r.json()).then(setRemote).catch(() => {})
-  }
-  const setRemoteAccess = (on: boolean) => {
-    setRemote((s) => ({ ...s, remote: on }))   // optimistic
-    fetch('/api/settings/remote', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ remote: on }) })
-      .then((r) => r.json()).then(setRemote).catch(() => {})
+    send('/api/presets/delete', { name }).then((d) => { if (d.error) report(d.error); else setPresets(d.presets ?? []) }, report)
   }
 
   // Turning the headroom of a correction off (or back on with undo).
@@ -762,17 +527,13 @@ export function useEngine() {
   }
 
   return {
+    ...dev, ...apps,
     showSetup, setShowSetup, loaded, side, rackOut, rackIn, numChannels, active, setActive, selectedId, setSelectedId: useStable(setSelectedId), showOut, setShowOut,
-    connected, devices, output, switching, inputDevices, inputUid, inputSwitching, audio, showSettings, setShowSettings,
-    remote, monitor, feedback, mic, setMicMonitor, ducking, scenes, activeScene, sceneName, setSceneName, viz, setViz, presets, presetError, presetAll, setPresetAll, activePreset, catalog, hpFilter, setHpFilter, updating, updateMsg, view, setView, appMixer, tabs,
-    collapsed, toggleCollapsed, nowPlaying, tabVolOverrides, gainOverrides, rack, bypass, canUndo, routing, numCh,
-    pushRouting, bands, undo, patchBand: useStable(patchBand), addBand: useStable(addBand), removeBand: useStable(removeBand),
+    connected, problem, setProblem, showSettings, setShowSettings, viz, setViz, presets, presetError, presetAll, setPresetAll, activePreset, catalog, catalogMissing, hpFilter, setHpFilter, updating, updateMsg, view, setView,
+    rack, bypass, canUndo, routing, numCh, pushRouting, stepRouting, micSteps, bands, undo, patchBand: useStable(patchBand), addBand: useStable(addBand), removeBand: useStable(removeBand),
     plugins, micPart, setMicPart, lib, setupFrom, setSetupFrom, part, setPart, tab, setTab, toUse, settle, bypassed, clearStage, renamed,
     pair, playsOn, at, rackRoom, room, bus, outs, setup, phones,
-    toggleBypass, switchSection, savePreset, applyCorrection, swapCorrection, listening, listen, listenError, setListenError, speakers, speakerMsg, speakerBusy, loadSpeakers, applySpeaker, loadPreset, doUpdateCatalog, deletePreset, removeTrim,
-    selectOutput, selectInput, setAppGain, muteApp, tabCommand, setTabVolume, appTransport, requestAccessibility,
-    applyAudio, setAutoProfiles, setMonitorFlag, setFeedbackProtect, saveDucking, saveScene, loadScene, deleteScene,
-    appRole, setAppRole, setTabRole, newPairingToken, setRemoteAccess,
+    toggleBypass, switchSection, savePreset, applyCorrection, swapCorrection, listening, listen, speakers, speakerMsg, speakerBusy, loadSpeakers, applySpeaker, loadPreset, doUpdateCatalog, deletePreset, removeTrim,
   }
 }
 export type Engine = ReturnType<typeof useEngine>

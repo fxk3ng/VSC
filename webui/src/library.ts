@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Shot, Target } from './measure'
+import { FAILED, NO_ANSWER } from './api'
 import { oldMeasurements } from './oldStore'
 import { BASS, Place, ROOM, Room, Trial } from './placement'
 import { cornersOf, sound } from './roomShape'
@@ -33,11 +34,15 @@ export type Item = { name: string; info: Info }
 
 // A file can come from anywhere, so every value is checked.
 const like = <T extends object>(x: any, none: T): T => Object.fromEntries(Object.entries(none).map(([k, v]) => [k, typeof x?.[k] === typeof v && (typeof v !== 'number' || Number.isFinite(x[k])) ? x[k] : v])) as T
+// The same limits as the fields have: a damaged file must not keep the page busy for minutes.
+const LIMITS: Partial<Record<string, [number, number]>> = { cols: [1, 5], rows: [1, 5], step: [2, 100], gateMs: [2, 40], cycles: [3, 15], maxBoost: [0, 12], bands: [1, 16], from: [20, 1000], to: [1000, 20000],
+  split: [20, 800], roomBoost: [0, 9], roomBands: [1, 16], near: [10, 2000], cross: [0, 200] }
+const within = <T extends object>(x: T): T => Object.fromEntries(Object.entries(x).map(([k, v]) => { const l = LIMITS[k]; return [k, l ? Math.max(l[0], Math.min(l[1], v)) : v] })) as T
 const texts = (x: any): string[] => (Array.isArray(x) ? x.filter((v) => typeof v === 'string') : [])
 export const infoFrom = (x: any): Info => ({
-  ...like(x, { date: '', loudspeaker: '', output: '', mic: '', cols: 3, rows: 3, step: 15 }),
+  ...within(like(x, { date: '', loudspeaker: '', output: '', mic: '', cols: 3, rows: 3, step: 15 })),
   cal: Array.isArray(x?.cal?.db) && x.cal.db.every(Number.isFinite) ? { name: String(x.cal.name ?? ''), db: x.cal.db } : null,
-  places: texts(x?.places), without: texts(x?.without), tune: like(x?.tune, TUNE),
+  places: texts(x?.places), without: texts(x?.without), tune: within(like(x?.tune, TUNE)),
   who: Array.isArray(x?.who) && x.who.length <= 16 && x.who.every((w: any) => typeof w?.role === 'string' && w.role in NAMES && w.channel > 0) ? x.who.map((w: any): Who => ({ role: w.role, channel: +w.channel })) : [],
 })
 // The room of an output, where things stand in it, and what was measured at the seat. Last one: how they stand now.
@@ -85,8 +90,8 @@ export function unpack(data: ArrayBuffer): { info: Info; shots: Shots } {
 const ask = async (path: string, body?: unknown, more: RequestInit = {}) => {
   const raw = body instanceof Uint8Array
   const r = await fetch(`/api/measurements${path}`, body === undefined ? more : { method: 'POST', headers: { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' }, body: raw ? (body as Uint8Array<ArrayBuffer>) : JSON.stringify(body), ...more })
-    .catch(() => { throw new Error('The VSC engine did not answer.') })
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? 'That did not work.')
+    .catch(() => { throw new Error(NO_ANSWER) })
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? FAILED)
   return r
 }
 

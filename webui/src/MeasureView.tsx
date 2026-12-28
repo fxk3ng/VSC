@@ -54,6 +54,6 @@ export default function MeasureView({ e }: { e: Engine }) {
           </div>
         </div>))}
     </section>
-    <p className="hint">Each measurement is one file with the recordings and everything set for it: target curve, limits, positions in use. Copy the file to use it on another Mac. Deleting a measurement leaves a correction that is in use as it is.</p>
+    <p className="hint">Each measurement is one file, with the recordings and your settings for it. Copy it to use it on another Mac. A correction in use stays when its measurement is deleted.</p>
   </>)
 }

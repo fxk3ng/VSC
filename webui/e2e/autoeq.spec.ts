@@ -33,7 +33,7 @@ test.describe('AutoEq headphone catalog', () => {
   test('the list is search-driven: no models until you type', async ({ page }) => {
     await mockApi(page, [])
     await open(page)
-    await expect(page.getByText(/\d{4,} profiles/)).toBeVisible()   // a large catalog (waits for load)
+    await expect(page.getByText(/\d{4,} corrections/)).toBeVisible()   // a large catalog (waits for load)
     await expect(hpOptions(page)).toHaveCount(0)
   })
 

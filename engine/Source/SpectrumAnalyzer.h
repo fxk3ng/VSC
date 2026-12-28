@@ -2,6 +2,8 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -13,6 +15,9 @@
 // a background worker windows the latest FFT frame, transforms it (juce::dsp::FFT),
 // reduces it to kNumPoints log-spaced dBFS values, applies fast-attack/slow-decay
 // smoothing, and publishes under a mutex used only off the audio thread.
+//
+// It only works while somebody looks: the worker sleeps when the result has not
+// been fetched for a while.
 //==============================================================================
 class SpectrumAnalyzer
 {
@@ -39,7 +44,11 @@ public:
         writePos.fetch_add (1, std::memory_order_relaxed);
     }
 
-    std::vector<float> getMagnitudesDb() const;  // kNumPoints, dBFS
+    std::vector<float> getMagnitudesDb();        // kNumPoints, dBFS; the floor right after a pause
+    bool isAsleep() const { return asleep.load(); }
+
+    static constexpr float kFloorDb = -180.0f;
+    static constexpr double kSleepAfter = 2.0;   // seconds
 
 private:
     void workerLoop();
@@ -56,8 +65,11 @@ private:
     // Fractional FFT-bin position for each log-spaced point + its band edges.
     std::array<float, kNumPoints> centerBin {}, loBin {}, hiBin {};
 
-    mutable std::mutex mutex;
+    std::mutex mutex;                              // guards the next three
+    std::condition_variable wake;
     std::vector<float> published;                  // smoothed dBFS
+    std::chrono::steady_clock::time_point fetchedAt {};
+    std::atomic<bool> asleep { false };
 
     std::thread worker;
     std::atomic<bool> running { false };

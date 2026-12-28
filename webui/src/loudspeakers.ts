@@ -3,6 +3,7 @@
 // not be used commercially (CC BY-NC-SA 4.0), so VSC ships none of it: the list
 // of names is loaded when the user asks for it, and a correction when it is
 // chosen. Both are then kept in this browser.
+import { github } from './api'
 import { AutoEqModel, parseParametricEq } from './autoeq'
 import { Band, responseDb } from './dsp'
 
@@ -19,19 +20,12 @@ const write = (key: string, v: unknown) => { try { localStorage.setItem(key, JSO
 
 export const storedLoudspeakers = () => { const l = read(LIST_KEY, NO_LOUDSPEAKERS); return l.models?.length ? l : NO_LOUDSPEAKERS }
 
-async function get(url: string) {
-  const r = await fetch(url).catch(() => { throw new Error('GitHub cannot be reached') })
-  if (r.status === 403 || r.status === 429) throw new Error('GitHub allows no more requests for now, try again in an hour')
-  if (!r.ok && r.status !== 404) throw new Error(`GitHub answered ${r.status}`)
-  return r
-}
-
 // iir.txt is the one its makers recommend. Files for hardware graphic
 // equalisers are left out.
 const rank = (f: string) => { const i = ['iir.txt', 'iir-autoeq.txt', 'iir-autoeq-score.txt', 'iir-autoeq-lw.txt'].indexOf(f); return i < 0 ? 9 : i }
 
 export async function fetchLoudspeakers(): Promise<LoudspeakerList> {
-  const r = await get(`https://api.github.com/repos/${REPO}/git/trees/main:datas%2Feq?recursive=1`)
+  const r = await github(`https://api.github.com/repos/${REPO}/git/trees/main:datas%2Feq?recursive=1`)
   const d = r.ok ? await r.json() as { tree?: { path: string; type: string }[] } : {}
   const files = new Map<string, string[]>()
   for (const e of d.tree ?? []) {
@@ -66,11 +60,11 @@ export async function fetchLoudspeaker(s: Loudspeaker): Promise<AutoEqModel> {
   const url = (f: string) => `${RAW}/${encodeURIComponent(s.n)}/${encodeURIComponent(f)}`
   try {
     for (const f of s.files) {
-      let r = await get(url(f))
+      let r = await github(url(f))
       let text = r.ok ? await r.text() : ''
       // A link in the repository arrives as the name of the file it points to.
       const to = /^(?:\.\/)?([\w.-]+\.txt)\s*$/.exec(text)?.[1]
-      if (to) { r = await get(url(to)); text = r.ok ? await r.text() : '' }
+      if (to) { r = await github(url(to)); text = r.ok ? await r.text() : '' }
       if (!text) continue
       const m = parseLoudspeaker(s.n, text)
       write(EQ_KEY, { ...kept, [s.n]: m })

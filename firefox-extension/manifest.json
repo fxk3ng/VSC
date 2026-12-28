@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "VSC Tab Control",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Lets the VSC mixer list and control audio in Firefox tabs: play/pause, volume and level of every tab.",
   "icons": { "48": "icon-48.png", "128": "icon-128.png" },
   "browser_specific_settings": {

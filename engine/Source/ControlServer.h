@@ -19,10 +19,9 @@
 namespace httplib { class Server; }
 
 //==============================================================================
-// ControlServer — cpp-httplib server serving webui/dist and the REST API for
-// the EQ band and (Slice 1.5) the output-device picker. Runs on its own thread.
-// EQ params reach the audio thread lock-free; device switches call into the
-// engine on the server thread (the engine stops/reopens its device there).
+// The web server: the page (webui/dist) and everything it can ask for or change, plus
+// what is kept in files. Requests run on threads of their own. The audio thread gets
+// what changed without a lock; a change of device waits for the message thread.
 //==============================================================================
 class ControlServer
 {
@@ -41,6 +40,17 @@ public:
 
 private:
     bool buildAndListen();                 // (re)create the server, register routes, bind on the current address
+    // The routes by topic. Sound, devices and plugins: ControlSound.cpp; apps, browser and
+    // scenes: ControlApps.cpp; the others in the file of their name, settings here.
+    void addSoundRoutes();
+    void addDeviceRoutes();
+    void addPluginRoutes();
+    void addAppRoutes();
+    void addBrowserRoutes();
+    void addSceneRoutes();
+    void addSettingsRoutes();
+    void addSpeakerRoutes();
+    void addMeasureRoutes();
     void stopListening();                  // stop the listen thread + close the socket (keeps config)
     const char* bindAddress() const { return remoteAccess ? "0.0.0.0" : "127.0.0.1"; }
     static juce::String lanIPv4();         // first non-loopback IPv4, or empty
@@ -108,6 +118,8 @@ private:
     juce::String setupKey (const juce::String& uid);
     SpeakerSetup setupFor (const juce::String& uid);
     Wired wiredFor (const SpeakerSetup&, const juce::String& uid, int outputs);
+    struct Direct { std::vector<int> channels; std::array<float, OutputPatch::kMaxBus> gain {}; };     // the channels of the output, and how loud on each of the bus
+    Direct directFor (const juce::String& uid, int role);
     juce::var outsToVar (const Wired&);
     OutputPatch::Plan planFor (const juce::String& uid);                // also hands the settings to upmix, crossover and wires
     void applyPlan (const juce::String& uid);
@@ -119,6 +131,7 @@ private:
     void applyKept (const Kept&);
     void followOutput (const juce::String& uid);
     void noteChosenOutput (const juce::String& uid);
+    void loadListening (const juce::var&);
     void saveListening();
     juce::var listeningToVar();
     juce::String outputName (const juce::String& uid);
@@ -202,7 +215,8 @@ private:
     std::atomic<double> levelsAskedAt { -10.0 };   // meterClock: somebody looks at the meters of apps and tabs
     std::mutex tabsMtx;
     std::map<std::string, BrowserState> browsers;
-    juce::String pluginJson();
+    juce::var pluginToVar();
+    void updateBrowserPlugin();
     juce::Array<juce::var> duckTabs (const std::string& name, BrowserState&);
     void takeTabs (BrowserState&, const juce::Array<juce::var>&);
     std::string levelsJson();

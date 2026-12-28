@@ -94,22 +94,23 @@ playback and one into the recording.
 | **Measuring** | a microphone, best a measurement microphone with its calibration file |
 | **More than two loudspeakers** | an audio interface with enough outputs |
 
-**This is the first public version.** It has been used on one Mac. The multichannel setup, the ways to combine subwoofers and
+**VSC is young.** So far it has been used on one Mac. The multichannel setup, the ways to combine subwoofers and
 the advice of the setup assistant have been tested in calculated rooms only. Reports from real ones help most.
 
 ## Install
 
 VSC has no paid Apple certificate, so macOS stops the installer once.
 
-1. Download `VSC-1.0.0.pkg` from the [releases](https://github.com/fxk3ng/VSC/releases) and open it. macOS says it could not check it. Click **Done**, not "Move to Trash".
+1. Download the `.pkg` file of the [latest release](https://github.com/fxk3ng/VSC/releases/latest) and open it. macOS says it could not check it. Click **Done**, not "Move to Trash".
 2. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to VSC.
 3. Follow the installer. Sound stops for a moment while the sound device is added.
 4. Open **VSC Engine** in your Applications folder and click **Allow** when macOS asks:
    - **Microphone:** macOS uses this name for any sound input. VSC only listens to its own device until you choose a microphone.
    - **System audio recording:** for the volume of each app.
-5. The setup guide in the window shows what is left: choose your speakers, then set the output of your Mac to **VSC 16ch**.
+5. The setup guide in the window shows what is left: choose your loudspeakers or headphones, then set the output of your Mac to **VSC 16ch**.
+   After that, a short tour shows you around.
 
-To check your download first, run `shasum -a 256 VSC-1.0.0.pkg` in Terminal and compare the result with `SHA256SUMS.txt`.
+To check your download first, run `shasum -a 256` with the file in Terminal and compare the result with `SHA256SUMS.txt`.
 
 **You already use BlackHole 16ch?** Click **Customize** in the installer and leave out "Sound device". VSC then uses BlackHole.
 

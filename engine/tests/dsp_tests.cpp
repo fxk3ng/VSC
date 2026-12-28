@@ -7,9 +7,11 @@
 #include "../Source/MonitorStage.h"
 #include "../Source/OutputPatch.h"
 #include "../Source/Router.h"
+#include "../Source/SharedList.h"
 #include "../Source/SignalPatch.h"
 #include "../Source/BassManager.h"
 #include "../Source/SpeakerNoise.h"
+#include "../Source/SpectrumAnalyzer.h"
 #include "../Source/Upmix.h"
 #include <chrono>
 #include <complex>
@@ -174,6 +176,63 @@ namespace
         };
         double v = change ([] (Router::Config& cc) { cc.wire[0][0] = false; });  check (v < -55, "click: wire removed", v);
         v = change ([] (Router::Config& cc) { cc.inPhase[0] = true; });          check (v < -50, "click: phase flipped", v);
+    }
+
+    // A faulty app can send samples that are no numbers. One of them must not silence anything for good.
+    void notANumber()
+    {
+        const float nan = std::nanf (""), inf = INFINITY;
+        std::vector<float> in (512, 0.2f), other (512, 0.2f), o1 (512), o2 (512);
+        const float* i[2] = { in.data(), other.data() }; float* o[2] = { o1.data(), o2.data() };
+        Router r; r.prepare (48000);
+        for (float bad : { nan, inf, -inf, 1e30f })
+        {
+            in[100] = bad; r.process (i, 2, o, 2, 512);
+            bool clean = true; for (float v : o1) clean = clean && std::isfinite (v) && std::fabs (v) < 1;
+            check (clean && o1[100] == 0.0f && o2[100] > 0.19f, "a sample that is no number is silent, only where it is wired to", o1[100]);
+        }
+        in[100] = 0.2f; r.process (i, 2, o, 2, 512);
+        check (std::fabs (o1[511] - 0.2f) < 1e-5f, "and the sound goes on after it", o1[511]);
+
+        SpectrumAnalyzer a; a.prepare (48000); a.start(); a.getMagnitudesDb();
+        auto wait = [] (int ms) { std::this_thread::sleep_for (std::chrono::milliseconds (ms)); };
+        auto fill = [&a] (float amp, float bad) { for (int n = 0; n < SpectrumAnalyzer::kRing; ++n) a.pushSample (n % 1000 == 7 ? bad : amp * (float) std::sin (2 * kPi * 1000 * n / 48000.0)); };
+        auto peak = [&a] { float m = -999; bool ok = true; for (float v : a.getMagnitudesDb()) { ok = ok && std::isfinite (v); m = std::max (m, v); } return ok ? m : std::nanf (""); };
+        fill (0.5f, nan); wait (150);
+        check (std::isfinite (peak()), "spectrum: no number that is none", peak());
+        fill (0.5f, 0.0f); wait (150);
+        check (std::fabs (peak() + 9.4f) < 1.0f, "spectrum: and it goes on after it (sine of -6 dBFS, smoothed)", peak());
+        check (! a.isAsleep(), "spectrum: works while somebody looks", 0);
+        wait (2300);
+        check (a.isAsleep(), "spectrum: sleeps when nobody does", 0);
+        const float first = peak(); wait (150);
+        check (first <= SpectrumAnalyzer::kFloorDb && std::fabs (peak() + 9.4f) < 1.0f, "spectrum: and wakes up again, without an old picture", peak());
+        wait (2300);
+        const auto t0 = std::chrono::steady_clock::now(); a.stop();
+        const double ms = 1000 * std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+        check (ms < 100, "spectrum: can be stopped while it sleeps (ms)", ms);
+    }
+
+    void sharedList()
+    {
+        struct Item { int value; std::atomic<int>& alive; Item (int v, std::atomic<int>& a) : value (v), alive (a) { ++alive; } ~Item() { value = -1; --alive; } };
+        std::atomic<int> alive { 0 };
+        {
+            SharedList<Item> shared; std::atomic<bool> stop { false }; std::atomic<long> wrong { 0 }, seen { 0 };
+            std::thread reader ([&] { while (! stop.load()) shared.forEach ([&] (Item& i) { ++seen; for (int k = 0; k < 20; ++k) if (i.value < 0) ++wrong; }); });
+            // Much faster than any user: each change drops the objects of the one before.
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds (400);
+            for (int n = 0; std::chrono::steady_clock::now() < until; ++n)
+            {
+                std::vector<std::shared_ptr<Item>> l; for (int k = 0; k < 1 + n % 5; ++k) l.push_back (std::make_shared<Item> (n, alive));
+                shared.publish (l);
+            }
+            stop = true; reader.join();
+            check (wrong == 0 && seen > 1000, "shared list: never an object that is gone (visits)", (double) seen);
+            shared.publish ({});
+            int n = 0; shared.forEach ([&] (Item&) { ++n; });
+            check (n == 0 && alive == 0, "shared list: lets go of them once they are out", alive);
+        }
     }
 
     void monitorStage()
@@ -533,6 +592,12 @@ namespace
             auto part = [&] (size_t c, double from, double to) { return peakOf (o[c], (size_t) (from * fs), (size_t) (to * fs)); };
             check (part (13, 0.3, 1.2) > 0.03 && part (0, 0.3, 1.2) < 1e-4 && part (15, 0.3, 1.2) < 1e-4 && part (0, 1.6, 1.9) > 0.39 && part (13, 1.6, 1.9) > 0.39, "bass: noise from one output, silence from the others, then all goes on", part (13, 0.3, 1.2));
             e = db (peakOf (clicks (o[0], fs), 2400, n - 2400)); check (e < -55, "click: noise begins and ends", e);
+            // One loudspeaker after the other, faster than the noise is long. In the bass, where a cut would be heard as a click.
+            q.prepare (fs); o.assign (16, none); std::array<float, 16> first {}, second {}; first[0] = 0.5f; second[1] = 0.5f;
+            for (size_t at = 0; at + 256 <= n; at += 256) { if (at == 256 * 20) q.play (first, true); if (at == 256 * 80) q.play (second, true); float* p[16]; for (size_t c = 0; c < 16; ++c) p[c] = o[c].data() + at; q.process (p, 16, 256); }
+            const double cut = 256.0 * 80 / fs;
+            check (part (0, 0.25, cut) > 0.01 && part (0, cut + 0.07, 1.9) < 1e-9 && part (1, 0, cut) < 1e-9 && part (1, cut + 0.2, cut + 1) > 0.01, "bass: a second noise takes the place of the first", part (1, cut + 0.2, cut + 1));
+            e = db (peakOf (clicks (o[0], fs), 2400, n - 2400) / part (0, 0.25, cut)); check (e < -40, "click: a noise that is cut short, against itself", e);
         }
     }
 
@@ -716,7 +781,7 @@ namespace
 
 int main()
 {
-    eqResponse(); eqClicks(); eqStaleState(); eqLfoStable(); eqTrim(); router(); monitorStage(); outputPatch(); upmixing(); signalPatch(); bassManager(); feedbackGuard(); handover(); appRing(); clockLoop(); blockClock(); cpuLoad();
+    eqResponse(); eqClicks(); eqStaleState(); eqLfoStable(); eqTrim(); router(); notANumber(); sharedList(); monitorStage(); outputPatch(); upmixing(); signalPatch(); bassManager(); feedbackGuard(); handover(); appRing(); clockLoop(); blockClock(); cpuLoad();
     std::printf ("\n%s (%d failed)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
 }

@@ -10,31 +10,25 @@ namespace MediaControl
 {
 namespace
 {
-    // Per-app AppleScript. Keyed by bundle ID; the three entries are
-    // playpause / next / prev. Only apps whose dictionary we have actually
-    // verified belong here - a wrong guess produces a silent no-op, which is
+    // A message to an app that is not there starts it. The list of apps is a moment old,
+    // so one that was just quit would come back.
+    std::string ifRunning (const std::string& app, const std::string& script)
+    {
+        return "if application \"" + app + "\" is running then\n" + script + "\nend if";
+    }
+
+    // The commands of each app, keyed by bundle ID. Only apps whose dictionary we have
+    // actually verified belong here - a wrong guess produces a silent no-op, which is
     // worse than reporting Capability::None and offering mute instead.
-    struct Scripts { const char* playpause; const char* next; const char* prev; };
+    struct Scripts { const char* app; const char* playpause; const char* next; const char* prev; };
 
     const std::map<std::string, Scripts>& scriptTable()
     {
         static const std::map<std::string, Scripts> t = {
-            { "com.spotify.client", {
-                "tell application \"Spotify\" to playpause",
-                "tell application \"Spotify\" to next track",
-                "tell application \"Spotify\" to previous track" } },
-            { "com.apple.Music", {
-                "tell application \"Music\" to playpause",
-                "tell application \"Music\" to next track",
-                "tell application \"Music\" to previous track" } },
-            { "com.apple.iTunes", {
-                "tell application \"iTunes\" to playpause",
-                "tell application \"iTunes\" to next track",
-                "tell application \"iTunes\" to previous track" } },
-            { "org.videolan.vlc", {
-                "tell application \"VLC\" to play",       // toggles
-                "tell application \"VLC\" to next",
-                "tell application \"VLC\" to previous" } },
+            { "com.spotify.client", { "Spotify", "playpause", "next track", "previous track" } },
+            { "com.apple.Music",    { "Music",   "playpause", "next track", "previous track" } },
+            { "com.apple.iTunes",   { "iTunes",  "playpause", "next track", "previous track" } },
+            { "org.videolan.vlc",   { "VLC",     "play" /* toggles */, "next", "previous" } },
         };
         // Deliberately omitted: QuickTime Player. It can play/pause by script but
         // has no next/previous, and "full" must mean all three commands work —
@@ -100,7 +94,7 @@ namespace
         // Pause whatever is playing across all tabs; if nothing was playing,
         // resume the first tab that has something paused. Mirrors what a user
         // means by "play/pause this browser".
-        return "tell application \"" + app + "\"\n"
+        return ifRunning (app, "tell application \"" + app + "\"\n"
                "  set n to 0\n"
                "  repeat with w in windows\n"
                "    repeat with t in tabs of w\n"
@@ -118,15 +112,15 @@ namespace
                "      end repeat\n"
                "    end repeat\n"
                "  end if\n"
-               "end tell";
+               "end tell");
     }
 
     std::string browserProbeScript (const Browser& b)
     {
         const std::string app = b.app;
-        return b.safariStyle
+        return ifRunning (app, b.safariStyle
             ? "tell application \"" + app + "\" to do JavaScript \"1\" in current tab of front window"
-            : "tell application \"" + app + "\" to tell active tab of front window to execute javascript \"1\"";
+            : "tell application \"" + app + "\" to tell active tab of front window to execute javascript \"1\"");
     }
 
     // NSAppleScript is not safe for concurrent use; serialise every send.
@@ -254,11 +248,9 @@ bool send (const std::string& bundleId, const std::string& command)
 {
     if (auto it = scriptTable().find (bundleId); it != scriptTable().end())
     {
-        const char* src = command == "next" ? it->second.next
-                        : command == "prev" ? it->second.prev
-                                            : it->second.playpause;
-        if (src == nullptr || *src == '\0') return false;   // unsupported for this app
-        runScriptAsync (src);
+        const Scripts& s = it->second;
+        const std::string app = s.app, what = command == "next" ? s.next : command == "prev" ? s.prev : s.playpause;
+        runScriptAsync (ifRunning (app, "tell application \"" + app + "\" to " + what));
         return true;
     }
 

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { FAILED, get, post as send } from './api'
 import { deconvolve, Shot, Sweep } from './measure'
 import type { Role } from './speakerSetup'
 import type { Engine } from './useEngine'
@@ -18,12 +19,7 @@ export function usePrefs() {
 export const SECONDS = 5.5
 export class Stopped extends Error {}
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-const post = async (url: string, body: unknown = {}) => {
-  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => { throw new Error('The VSC engine did not answer.') })
-  const d = await r.json().catch(() => ({}))
-  if (!r.ok) throw new Error(d.error || 'The measurement did not start.')
-  return d
-}
+const post = async (url: string, body?: unknown) => { const d = await send(url, body); if (d.error) throw new Error(d.error === FAILED ? 'The measurement did not start.' : d.error); return d }
 export const seconds = (n: number) => (n > 2 ? SECONDS + 2.1 * (n - 1) + 2.4 : (SECONDS + 0.8) * n + 1)       // of one recording
 export const sideName = (ch: number, of: number) => (of < 2 ? 'the loudspeaker' : ch ? 'the right loudspeaker' : 'the left loudspeaker')
 
@@ -47,7 +43,7 @@ export function useSweeps(e: Engine) {
     for (;;) {
       if (stop.current) { await post('/api/measure/cancel').catch(() => {}); throw new Stopped() }
       await sleep(120)
-      const d = await fetch('/api/measure').then((r) => r.json()).catch(() => { throw new Error('The VSC engine did not answer.') }) as Sweep & { id: number; state: string; error: string; progress: number }
+      const d = await get('/api/measure') as Sweep & { id: number; state: string; error: string; progress: number }
       if (d.id !== id || d.state === 'failed' || d.state === 'idle') throw new Error(d.error || 'The measurement was interrupted.')
       setNow({ text, progress: d.progress })
       if (d.state !== 'done') continue

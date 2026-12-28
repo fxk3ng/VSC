@@ -1,4 +1,6 @@
+import { useState } from 'react'
 import AppsView from './AppsView'
+import Crash from './Crash'
 import EqView from './EqView'
 import { CHANGED, TAIL } from './library'
 import MeasureView from './MeasureView'
@@ -7,6 +9,7 @@ import { LISTEN } from './OutputOf'
 import RoutingView from './RoutingView'
 import SettingsPanel from './SettingsPanel'
 import SetupGuide from './SetupGuide'
+import Tour from './Tour'
 import { Btn } from './ui'
 import SignalRouting from './SignalRouting'
 import SpeakersView from './SpeakersView'
@@ -14,10 +17,10 @@ import { useEngine } from './useEngine'
 import Zoom from './Zoom'
 
 // The last two are not there with headphones; the others stay where they are.
-const VIEWS = [['eq', 'EQ', 'What corrects your headphones, your loudspeakers and the room'], ['routing', 'Routing', 'Connect and level the channels of the output'], ['apps', 'Apps', 'A volume for each app'], ['mic', 'Microphone', 'Your microphone on its way into VSC, for recording'], ['speakers', 'Loudspeakers', 'Where each loudspeaker is, the subwoofer, and more channels from stereo'], ['measure', 'Measure', 'Measure your loudspeakers, and look after the measurements']] as const
+const VIEWS = [['eq', 'EQ', 'Correct your headphones, your loudspeakers and the room'], ['routing', 'Routing', 'Connect and level the channels of the output'], ['apps', 'Apps', 'A volume for each app'], ['mic', 'Microphone', 'Your microphone on its way into VSC, for recording'], ['speakers', 'Loudspeakers', 'Where each loudspeaker is, the subwoofer, and more channels from stereo'], ['measure', 'Measure', 'Measure your loudspeakers, and manage the measurements']] as const
 
 export default function App() {
-  const e = useEngine()
+  const e = useEngine(), [tour, setTour] = useState(false)
   const { monitor, feedback, connected } = e
   const open = e.devices.find((d) => d.uid === e.output), device = open && e.playsOn
   const rate = e.audio.sampleRate ? `, ${+(e.audio.sampleRate / 1000).toFixed(1)} kHz` : ''
@@ -26,7 +29,7 @@ export default function App() {
 
   return (<>
     <header className="bar">
-      <h1>VSC</h1>
+      <h1><svg viewBox="0 0 24 16" aria-hidden="true"><path d="M1 14C6.5 14 7 3 12 3S17.5 14 23 14" /><circle cx="12" cy="3" r="2.3" /></svg>VSC</h1>
       <nav aria-label="View">
         {VIEWS.slice(0, e.phones ? 4 : 6).map(([v, name, title]) => <button type="button" className="tab" key={v} aria-current={e.view === v ? 'page' : undefined} title={title} onClick={() => e.setView(v)}>{name}</button>)}
       </nav>
@@ -51,14 +54,15 @@ export default function App() {
 
     {connected === false && <div className="note bad" role="alert"><b>The VSC engine is not running.</b> Changes made here have no effect. Open the VSC Engine app; this page reconnects by itself.</div>}
     {e.remote.notice && <div className="note" role="status">{e.remote.notice}</div>}
-    {e.listenError && <div className="note" role="alert">{e.listenError} <Btn look="small" onClick={() => e.setListenError('')}>OK</Btn></div>}
-    {open && e.pair + 1 > Math.max(2, open.channels) && <div className="note bad" role="alert"><b>No sound: {open.name} has no channels {e.pair}/{e.pair + 1} at the moment.</b> VSC does not use other ones by itself. Choose them in Settings, or a lower sample rate if the device has fewer channels at this one.</div>}
+    {e.problem && <div className="note" role="alert">{e.problem} <Btn look="small" onClick={() => e.setProblem('')}>OK</Btn></div>}
+    {open && e.pair + 1 > Math.max(2, open.channels) && <div className="note bad" role="alert"><b>No sound: {open.name} has no channels {e.pair}/{e.pair + 1} at the moment.</b> Choose others in Settings. Some devices have fewer channels at a high sample rate.</div>}
     {feedback.active && <div className="note bad" role="alert"><b>Feedback detected{feedback.frequency > 0 ? ` at ${freq}` : ''}.</b> VSC is filtering and
-      limiting the output. Turn the microphone or the speakers down, or move them further apart.</div>}
-    <SetupGuide e={e} />
-    {e.showSettings && <SettingsPanel e={e} />}
+      limiting the output. Turn the microphone or the loudspeakers down, or move them further apart.</div>}
+    <SetupGuide e={e} onTour={() => setTour(true)} />
+    {e.showSettings && <Crash of="settings"><SettingsPanel e={e} onTour={() => setTour(true)} /></Crash>}
 
     <main>
+      <Crash of={e.view}>
       {e.view === 'eq' && <EqView e={e} />}
       {e.view === 'apps' && <AppsView e={e} />}
       {e.view === 'mic' && <MicView e={e} />}
@@ -66,7 +70,12 @@ export default function App() {
       {e.view === 'measure' && <MeasureView e={e} />}
       {e.view === 'routing' && (!e.routing ? <p className="empty">Loading…</p>
         : e.bus.length ? <SignalRouting e={e} routing={e.routing} device={device ?? 'Output'} />
-        : <RoutingView key="out" config={e.routing} onChange={(c) => { e.setup.forget(); e.pushRouting(c) }} side="out" sourceTitle="VSC channels, filled by your apps" destTitle={device ?? 'Output'} />)}
+        : <>
+          <div className="tools"><span className="grow" /><Btn onClick={e.setup.undo} disabled={!e.setup.canUndo} title="Undo the last change (⌘Z)">Undo</Btn></div>
+          <RoutingView key="out" config={e.routing} onChange={e.stepRouting} side="out" sourceTitle="VSC channels, filled by your apps" destTitle={device ?? 'Output'} />
+        </>)}
+      </Crash>
     </main>
+    {tour && <Crash of="tour"><Tour e={e} onEnd={() => setTour(false)} /></Crash>}
   </>)
 }

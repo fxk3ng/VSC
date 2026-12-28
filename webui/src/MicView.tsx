@@ -44,9 +44,10 @@ export default function MicView({ e }: { e: Engine }) {
       <Editor e={e} /></>}
     {part === 'plugin' && <PluginPanel e={e} chain="recording" />}
     {part === 'routing' && <>
-      {name && <div className="tools"><HearMic e={e} />
-        {!e.mic.on && e.mic.blocked.some((b, o) => b && e.routing?.matrix.some((r) => r[o])) && <span className="hint">Dotted lines are silent: your output plays these channels, so the microphone would howl. Use other channels to record it.</span>}</div>}
-      {!e.routing ? <p className="empty">Loading…</p> : <RoutingView key="in" config={e.routing} onChange={e.pushRouting} side="in" blocked={e.mic.blocked}
+      <div className="tools">{name && <HearMic e={e} />}
+        {name && !e.mic.on && e.mic.blocked.some((b, o) => b && e.routing?.matrix.some((r) => r[o])) && <span className="hint">Dotted lines are silent: your output plays these channels, so the microphone would howl. Use other channels to record it.</span>}
+        <span className="grow" /><Btn onClick={e.micSteps.undo} disabled={!e.micSteps.canUndo} title="Undo the last change (⌘Z)">Undo</Btn></div>
+      {!e.routing ? <p className="empty">Loading…</p> : <RoutingView key="in" config={e.routing} onChange={e.stepRouting} side="in" blocked={e.mic.blocked}
         sourceTitle={name ?? 'No microphone'} destTitle="VSC channels, for recording" />}</>}
   </>)
 }

@@ -122,7 +122,7 @@ juce::String AudioEngine::switchOutput (const juce::String& uid)
         if (err.isEmpty()) preferredUid = uid;
         publish();
     });
-    return ran ? err : juce::String ("Shutting down");
+    return ran ? err : juce::String ("VSC is quitting.");
 }
 
 void AudioEngine::restoreOutput (const juce::String& uid)
@@ -152,7 +152,7 @@ juce::String AudioEngine::setAudioParams (double sampleRate, int bufferSize)
         if (input.isActive()) input.reopen();
         publish();
     });
-    return ran ? err : juce::String ("Shutting down");
+    return ran ? err : juce::String ("VSC is quitting.");
 }
 
 // Device hot-plug / removal handler (message thread).
@@ -224,7 +224,7 @@ void AudioEngine::checkDevices()
 
 juce::String AudioEngine::moveTo (const juce::String& uid)
 {
-    if (! contains (listOutputs(), uid)) return "This output is not connected: " + uid;
+    if (! contains (listOutputs(), uid)) return "This output is not connected.";
     if (testOutputs() != nullptr)
     {
         for (auto& d : listOutputs()) if (d.uid == uid) currentPhysOutChannels = d.outputChannels;
@@ -304,7 +304,7 @@ juce::String AudioEngine::openOutput (juce::String uid, const OutputPatch::Plan*
 
     const auto inName  = devicelist::juceName (juce::String (coreaudio::uid (loopback)), true);
     const auto outName = uid.isNotEmpty() ? devicelist::juceName (uid, false) : juce::String();
-    if (uid.isNotEmpty() && outName.isEmpty()) return fail ("Unknown output device: " + uid);
+    if (uid.isNotEmpty() && outName.isEmpty()) return fail ("This output is not connected.");
 
     auto setup = deviceManager.getAudioDeviceSetup();
     setup.inputDeviceName  = inName;
@@ -329,7 +329,7 @@ juce::String AudioEngine::openOutput (juce::String uid, const OutputPatch::Plan*
     {
         loopbackName = {};
         currentPhysOutChannels = 0;
-        return fail ("Could not open " + (outName.isEmpty() ? inName : outName) + ": " + err);
+        return fail ((outName.isEmpty() ? inName : outName) + " cannot be opened: " + err);
     }
 
     deviceManager.addAudioCallback (this);
@@ -392,16 +392,6 @@ void AudioEngine::stop()
     plugins.shutdown();
 }
 
-void AudioEngine::resolveChannelMapping (juce::AudioIODevice* device)
-{
-    const int ins  = device->getActiveInputChannels().countNumberOfSetBits();
-    const int outs = device->getActiveOutputChannels().countNumberOfSetBits();
-    vscInCh[0]   = ins  > 0 ? 0 : -1;
-    vscInCh[1]   = ins  > 1 ? 1 : -1;
-    physOutCh[0] = outs > 0 ? 0 : -1;
-    physOutCh[1] = outs > 1 ? 1 : -1;
-}
-
 void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
     // The input must be the virtual device; if it is not, the callback refuses to
@@ -410,7 +400,7 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
                        && deviceManager.getAudioDeviceSetup().inputDeviceName == loopbackName,
                        std::memory_order_relaxed);
 
-    resolveChannelMapping (device);
+
     prepareAll (device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples());
 }
 
@@ -445,7 +435,6 @@ void AudioEngine::runTestSignal()
     const float* i[16]; float* o[most];
     for (size_t c = 0; c < 16; ++c) i[c] = in[c].data();
     for (size_t c = 0; c < most; ++c) o[c] = out[c].data();
-    vscInCh[0] = physOutCh[0] = 0; vscInCh[1] = physOutCh[1] = 1;
     prepareAll (48000.0, block);
     routingSafe = true;
     juce::Random random (1);
@@ -509,22 +498,20 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     for (int c = 0; c < numInputChannels; ++c)
         inMax = juce::jmax (inMax, peak (inputChannelData[c]));
 
-    // Gather the 16 VSC input channels (VSC is the input device; vscBase = start).
-    const int vscBase = juce::jmax (0, vscInCh[0]);
+    // Gather the 16 channels of the virtual device.
     const float* vscIn[Router::kMaxIn] = {};
     int numVscIn = 0;
     for (int i = 0; i < Router::kMaxIn; ++i)
-    {
-        const int idx = vscBase + i;
-        if (idx < numInputChannels) { vscIn[i] = inputChannelData[idx]; numVscIn = i + 1; }
-    }
+        if (i < numInputChannels) { vscIn[i] = inputChannelData[i]; numVscIn = i + 1; }
 
     // The output bus: all channels of the device, or the pair that was chosen.
     float* outBus[OutputPatch::kMaxBus] = {};
     int busN = outputPatch.connect (outputChannelData, juce::jmin (currentPhysOutChannels.load (std::memory_order_relaxed), numOutputChannels),
                                           outBus, OutputPatch::kMaxBus);
     const auto& plan = outputPatch.playing();
-    if (outputPatch.began() && plan.signals) { upmix.start (plan.layout, plan.sub); bass.start(); signalPatch.start (plan); }
+    const bool began = outputPatch.began();
+    if (began) noise.skip();                                                 // its channels were those of the plan before
+    if (began && plan.signals) { upmix.start (plan.layout, plan.sub); bass.start(); signalPatch.start (plan); }
     if (plan.signals && numSamples > (int) front[0].size()) busN = 0;       // more than the device said: cannot happen, but must not crash
 
     // Route: VSC 16 in -> N out (per-in/out gain + phase, wire sum, master).
@@ -546,6 +533,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
         const int frontN = ! bussed ? busN : plan.layout == Upmix::two ? 2 : shape.count;
         router.process (vscIn, numVscIn, frontBus, frontN, numSamples, bussed);
         plugin.process (frontBus, frontN, numSamples);
+        if (! bussed) noise.process (outBus, busN, numSamples);
         if (bussed)
         {
             monitor.foldFront (frontBus, numSamples);
