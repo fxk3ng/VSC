@@ -15,9 +15,9 @@ export type Sub = { channel: number; level: number; delay: number; phase: boolea
 export type Wires = Partial<Record<Role, number[]>>
 export const OFF_DB = -60                               // a level from here on down is silence
 export type Layout = '2' | '3' | '4' | '5' | '7' | '5+2'
-export type Setup = { upmix: boolean; layout: Layout; sub: boolean; centre: number; surround: number; crossover: number; solo: Role | null
+export type Setup = { upmix: boolean; layout: Layout; sub: boolean; centre: number; surround: number; even: boolean; evenDb?: number; crossover: number; solo: Role | null
   outputs: number; shared: boolean; custom: boolean; delayMs: number; speakers: Speaker[]; subs: Sub[]; bus: Bus; outs: Out[] }
-type Kept = 'layout' | 'sub' | 'centre' | 'surround' | 'crossover'
+type Kept = 'layout' | 'sub' | 'centre' | 'surround' | 'even' | 'crossover'
 export type Change = Partial<Pick<Setup, Kept | 'upmix' | 'solo'>> & { speakers?: ({ role: Role } & Partial<Speaker>)[]; subs?: ({ channel: number } & Partial<Sub>)[]; wires?: Wires | null }     // wires null: as it fits the output
 
 export const NAMES: Record<Role, string> = { L: 'Left', R: 'Right', C: 'Centre', Sub: 'Subwoofer', Ls: 'Surround left', Rs: 'Surround right', Lb: 'Back left', Rb: 'Back right', Tl: 'Top left', Tr: 'Top right' }

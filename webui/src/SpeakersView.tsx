@@ -3,7 +3,7 @@ import { type Meters } from './RoutingView'
 import { useBars } from './meters'
 import { usePoll } from './usePoll'
 import SystemSetup from './SystemSetup'
-import { Btn, Choice, Icon, NumField, Switch, Tabs } from './ui'
+import { Btn, Check, Choice, Icon, NumField, Switch, Tabs } from './ui'
 import { Bus, layoutName, LAYOUTS, NAMES, OFF_DB, Role, rolesOf, Sub, Wires, wiresOf } from './speakerSetup'
 import type { Engine } from './useEngine'
 
@@ -33,6 +33,10 @@ const CUTS = [40, 50, 60, 70, 80, 90, 100, 110, 120, 150, 200]
 export default function SpeakersView({ e }: { e: Engine }) {
   const { state: u, change, error, noise } = e.setup, box = useRef<HTMLDivElement>(null), [sel, setSel] = useState<Role>('C')
   const roles = u ? rolesOf(u.layout, u.sub) : [], open = roles.includes(sel) ? sel : 'L'
+  // With the upmix as loud as stereo, loud music can reach the limiter. The engine says so only for that moment.
+  const [full, setFull] = useState(0), limits = !e.feedback.active && e.feedback.reductionDb < -0.5
+  useEffect(() => { if (limits) setFull(Date.now()) }, [e.feedback])
+  useEffect(() => { if (!full) return; const t = setTimeout(() => setFull(0), 8000); return () => clearTimeout(t) }, [full])
   const [check, setCheck] = useState(false), [asked, setAsked] = useState<Role | null>(null), [lit, setLit] = useState<Role | null>(null)
   useEffect(() => { if (u && !roles.includes(sel)) setSel('L') }, [u?.layout, u?.sub])
   useEffect(() => { if (!lit) return; const t = setTimeout(() => setLit(null), NOISE_MS); return () => clearTimeout(t) }, [lit])
@@ -92,7 +96,9 @@ export default function SpeakersView({ e }: { e: Engine }) {
         {many && <><h3 className="line">Upmix<Switch label="Upmix on" title="Switch it off to hear the difference (B)" on={u.upmix} onChange={(v) => change({ upmix: v })} /></h3>
           <Slide name="Centre" title="How much of what both sides share, such as voices, moves into the centre" unit="%" min={0} max={100} step={1} value={Math.round(u.centre * 100)} disabled={!upmix || u.layout === '4'} onSet={(v) => change({ centre: v / 100 })} />
           <Slide name="Surround" title="How much room sound moves to the sides, the back and the top" unit="%" min={0} max={200} step={1} value={Math.round(u.surround * 100)} disabled={!upmix || u.layout === '3'} onSet={(v) => change({ surround: v / 100 })} />
-          <p className="hint">{upmix ? `Makes every channel from stereo. The sound is ${Math.round(u.delayMs)} ms late.` : 'Apps play each channel as it is, and stereo stays in front. For 5.1 or 7.1 films, set that up for VSC in Audio MIDI Setup.'}</p></>}
+          <div className="line even"><Check on={u.even} disabled={!upmix} onChange={(even) => change({ even })} title="Switching the upmix on and off then changes the sound, but not the loudness">As loud as stereo</Check>
+            <b title="How much louder VSC plays the upmix for that">{upmix && u.even && u.evenDb !== undefined ? `${u.evenDb > 0 ? '+' : ''}${u.evenDb.toFixed(1)} dB` : ''}</b></div>
+          <p className="hint" role="status">{upmix && u.even && full ? 'The loudest peaks get turned down now. Lower the volume a little.' : upmix ? `Makes every channel from stereo. The sound is ${Math.round(u.delayMs)} ms late.` : 'Apps play each channel as it is, and stereo stays in front. For 5.1 or 7.1 films, set that up for VSC in Audio MIDI Setup.'}</p></>}
         <h3>Bass</h3>
         <Slide name="Crossover" title={bass ? 'Below this, the subwoofer plays' : 'Below this, only left and right play'} unit="Hz" min={40} max={200} step={5} value={Math.max(40, Math.round(u.crossover))} disabled={!bass && !upmix} onSet={(v) => change({ crossover: v })} />
         <p className="hint">{bass ? `Bass goes to the subwoofer${several ? 's' : ''}.` : `${u.sub ? 'The subwoofer is not connected, so ' : ''}${upmix ? 'bass stays in left and right.' : 'every loudspeaker plays its own bass.'}`.replace(/^./, (c) => c.toUpperCase())}</p>

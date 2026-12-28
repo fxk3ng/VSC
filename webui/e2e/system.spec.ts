@@ -49,7 +49,7 @@ const ROLES = ['L', 'R', 'C', 'Sub', 'Ls', 'Rs', 'Lb', 'Rb', 'Tl', 'Tr'], ALL: R
 async function open(page: Page, WIRES: Record<string, number[]> = ALL, now = 'multichannel') {
   const files: Files = new Map(), lib = library(files), calls: { path: string; body: any }[] = []
   const speakers: any[] = ROLES.map((role) => ({ role, wires: WIRES[role] ?? [], level: 0, phase: false, distance: 200, cut: -1, placed: !!WIRES[role] })), subs: any[] = WIRES.Sub.map((channel) => ({ channel, level: 0, delay: 0, phase: false, back: false }))
-  const outs = Array.from({ length: 8 }, (_, i) => ({ channel: i + 1, plays: Object.keys(WIRES).filter((r) => WIRES[r].includes(i + 1)) })), setup: any = { upmix: !!WIRES.C, layout: WIRES.C ? '3' : '2', sub: true, centre: 1, surround: 1, crossover: 80, solo: null, delayMs: 0 }
+  const outs = Array.from({ length: 8 }, (_, i) => ({ channel: i + 1, plays: Object.keys(WIRES).filter((r) => WIRES[r].includes(i + 1)) })), setup: any = { upmix: !!WIRES.C, layout: WIRES.C ? '3' : '2', sub: true, centre: 1, surround: 1, even: false, crossover: 80, solo: null, delayMs: 0 }
   const state = () => ({ ...setup, mode: now, outputs: 8, shared: false, custom: true, bus: ['L', 'R', WIRES.C ? 'C' : null, 'Sub'], outs, speakers, subs })
   let eq: any = { global: [], channels: [], trimDb: 0, label: '' }, room: any = { global: [], channels: [], trimDb: 0, on: true, label: '' }, status: any = { state: 'idle', id: 0 }, raw = Buffer.alloc(0), full = 0
   // As the engine does it: crossover, then level, polarity and delay of each output, then the two stages of the EQ.

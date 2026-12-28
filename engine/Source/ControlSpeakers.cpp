@@ -267,6 +267,9 @@ OutputPatch::Plan ControlServer::planFor (const juce::String& uid)
         return false;
     };
     const std::initializer_list<int> front = { Upmix::left, Upmix::right, Upmix::centre }, sides = { Upmix::sideL, Upmix::sideR }, others = { Upmix::backL, Upmix::backR, Upmix::topL, Upmix::topR };
+    s.even = u.even; s.hold = solo >= 0; s.lift = patch.lift;
+    const auto& middle = w.to[Upmix::centre];
+    s.centreInFront = middle.size() > 1 && std::all_of (middle.begin(), middle.end(), [&w] (int c) { return contains (w.to[Upmix::left], c) || contains (w.to[Upmix::right], c); });
     if (solo < 0) { s.dry = { share (sides, front), share (others, front) }; s.joined = share (sides, others); }
     engine.getUpmix().set (s);
     return p;
@@ -292,6 +295,8 @@ juce::var ControlServer::speakersToVar()
     o->setProperty ("sub", u.withSub);
     o->setProperty ("centre", u.centre);
     o->setProperty ("surround", u.surround);
+    o->setProperty ("even", u.even);
+    if (u.even && engine.getOutputPlan().upmix) o->setProperty ("evenDb", std::round (10.0 * engine.getUpmix().getEvenDb()) / 10.0);      // what it adds right now
     o->setProperty ("crossover", u.crossover);
     o->setProperty ("solo", soloRole >= 0 ? juce::var (roleNames[soloRole]) : juce::var());
     o->setProperty ("outputs", outputs);
@@ -366,6 +371,7 @@ juce::String ControlServer::changeSpeakers (const juce::var& body)
     }
     u.centre    = numberOr (body, "centre", u.centre, 0.0f, 1.0f);
     u.surround  = numberOr (body, "surround", u.surround, 0.0f, 2.0f);
+    if (body.hasProperty ("even")) u.even = (bool) body.getProperty ("even", false);
     u.crossover = juce::jmax (0.0f, cutFrom (numberOr (body, "crossover", u.crossover, 0.0f, 200.0f)));
 
     juce::Array<juce::var> changed;
@@ -444,6 +450,7 @@ void ControlServer::loadSpeakers (const juce::var& all, bool old)
             for (int i = 0; i < Upmix::numLayouts; ++i) if (p.value.getProperty ("layout", {}).toString() == layoutNames[i]) u.layout = i;
             u.centre = numberOr (p.value, "centre", 1.0f, 0.0f, 1.0f);
             u.surround = numberOr (p.value, "surround", 1.0f, 0.0f, 2.0f);
+            u.even = (bool) p.value.getProperty ("even", false);
             u.crossover = numberOr (p.value, "crossover", 80.0f, 0.0f, 200.0f);
             const auto speakers = p.value.getProperty ("speakers", {});
             for (int r = 0; r < Upmix::numRoles; ++r)
@@ -482,6 +489,7 @@ void ControlServer::saveSpeakers()
         o->setProperty ("sub", u.withSub);
         o->setProperty ("centre", u.centre);
         o->setProperty ("surround", u.surround);
+        o->setProperty ("even", u.even);
         o->setProperty ("crossover", u.crossover);
         for (int r = 0; r < Upmix::numRoles; ++r)
         {

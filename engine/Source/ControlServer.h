@@ -94,6 +94,7 @@ private:
     {
         bool upmix = true, withSub = false;                             // upmix: else the channels as the apps send them. Only for multichannel, like the layout
         int layout = Upmix::five;
+        bool even = false;                                              // the upmix as loud as stereo
         float centre = 1.0f, surround = 1.0f, crossover = 80.0f;        // crossover in Hz, 0: full range
         std::array<bool, Upmix::numRoles> own {};                       // wired by hand. Else as it fits the output
         std::array<std::vector<int>, Upmix::numRoles> wires;            // the channels it goes to then, from 1. None: nowhere

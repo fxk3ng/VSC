@@ -24,7 +24,7 @@ test('pictures', async ({ page }) => {
     await page.getByLabel('Search headphones').fill('HD 650 oratory'); await page.getByRole('list', { name: 'Headphones' }).getByRole('button').first().click()
     await page.getByRole('tab', { name: 'Edit by hand' }).click(); await page.getByRole('group', { name: 'Live signal' }).getByRole('button', { name: 'Curve' }).click(); await shoot('eq')
 
-    await mode(page, s, 'Multichannel', 'multichannel'); await s.send('/api/speakers', { layout: '7', sub: true, upmix: true }); await page.reload()
+    await mode(page, s, 'Multichannel', 'multichannel'); await s.send('/api/speakers', { layout: '7', sub: true, upmix: true, even: true }); await page.reload()
     await s.view('Loudspeakers'); await shoot('loudspeakers')
     await s.view('Routing'); await shoot('routing')
 

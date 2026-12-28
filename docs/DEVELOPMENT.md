@@ -29,7 +29,10 @@ or in multichannel: VSC in → `Router::process` (faders and wires of the source
 - `BassManager` is the crossover: Linkwitz-Riley of 4th order, a frequency for each signal, all bass into the signal Sub. LFE is 10 dB louder and ends at 120 Hz. With the
   upmix the centre goes there 3 dB louder, because it was taken from left and right.
 - `SignalPatch` brings the signals to the channels of the output: level, phase, 1/√n for a signal on n outputs, +3 dB if the upmix is on, at most two outputs are used and the centre is not on
-  one alone. Each output waits (farthest distance − its own) / 343 m/s, a subwoofer also its own delay (at most 80 ms).
+  one alone (`Config::lift`). Each output waits (farthest distance − its own) / 343 m/s, a subwoofer also its own delay (at most 80 ms).
+- **As loud as stereo** (`Upmix::Settings::even`): `weigh()` averages six K-weighted sums over input x, centre c and ambience a (their powers and what each two have in common), `balance()` puts the settings into
+  |x - Cc - Ta|² + 2C²c² + the ambience elsewhere, and the gain is the root of input over output. So a moved slider needs no time to settle. It must know what shares a loudspeaker (`dry`, `centreInFront`) and what
+  `SignalPatch` adds (`lift`), and stands still during a solo (`hold`). `GET /api/speakers` has `even`, and `evenDb` while it is in use.
 - `OutputPatch::Plan` lists the channels of the device that are used, up to 16, the pair for left and right first; EQ, room EQ, output faders, `outputs` of the meters and `channels` of a measurement
   are in this order. `ControlServer::wiredFor` decides what goes where, `planFor` makes the plan and tells the upmix which surround signals share an output with the front (`Settings::dry`,
   `joined`): those play without delay and phase, or the output would be a comb filter. New wires glide; only another list, layout or `split` (a subwoofer is connected) goes through the fade of `OutputPatch`.

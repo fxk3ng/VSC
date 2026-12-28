@@ -248,7 +248,7 @@ progress { display: block; width: 100%; max-width: 420px; height: 8px; margin: 1
 .measure .slide { display: flex; min-height: var(--control); max-width: 460px; } .slide > span:first-child { width: 74px; flex: none; color: var(--text); } .measure .slide .fader { flex: 1; min-width: 90px; } .slide > b { width: 66px; text-align: right; font-weight: 500; } .slide select { flex: 1; } .slide .fader:disabled { opacity: .4; }
 .subs { margin-top: 4px; } .subs > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 7px; margin-bottom: 6px; } .subs select { width: 96px; } .subs .num { gap: 5px; } .subs .num input { width: 56px; } .subs .btn { padding-inline: 10px; } .subs > .dim > span { width: 96px; } .subs > .dim > span + span { width: 78px; }
 h3.line > .switch { margin-left: 4px; font-weight: 500; }
-.upmix .draw .hint { text-align: center; } .upmix .check { margin-bottom: 8px; } .upmix .check .hint { margin: 0; } .upmix h3:not(:first-child) { margin: 18px 0 4px; } .line + .slide { margin-top: 8px; }
+.upmix .draw .hint { text-align: center; } .upmix .check { margin-bottom: 8px; } .upmix .check .hint { margin: 0; } .upmix h3:not(:first-child) { margin: 18px 0 4px; } .line + .slide { margin-top: 8px; } .upmix .even { justify-content: space-between; flex-wrap: nowrap; max-width: 460px; } .upmix .even .check { margin: 0; } .even b { font-weight: 500; white-space: nowrap; }
 
 /* ---- the signal chain, and the stored measurements ---- */
 .chain { list-style: none; margin: 0 0 10px; padding: 0; display: flex; align-items: stretch; gap: 22px; }

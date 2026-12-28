@@ -20,6 +20,23 @@ namespace
     // It is also the room that the all-pass filters need.
     constexpr double kLateMs[3] = { 10.0, 16.0, 8.0 };      // sides, back, top
 
+    // Loudness: averaged over 3 s, only what is above -70 dB, and nothing absurd.
+    constexpr double kEvenTime = 3.0, kQuiet = 1.0e-7, kAbsurd = 10.0;
+    constexpr float kLeast = 0.5f, kMost = 1.7f;            // the gain never needs more: -6 to +4.6 dB
+
+    // The K-weighting of ITU-R BS.1770, as power. Its two filters are given for 48 kHz.
+    double loudnessAt (double hz)
+    {
+        const double w = 2.0 * juce::MathConstants<double>::pi * std::min (hz, 23900.0) / 48000.0;
+        auto power = [w] (double b0, double b1, double b2, double a1, double a2)
+        {
+            const std::complex<double> z = std::polar (1.0, -w);
+            return std::norm (b0 + z * (b1 + z * b2)) / std::norm (1.0 + z * (a1 + z * a2));
+        };
+        return power (1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585)
+             * power (1.0, -2.0, 1.0, -1.99004745483398, 0.99007225036621);
+    }
+
     float hann (int i, int n) { return 0.5f - 0.5f * std::cos (2.0f * kPi * ((float) i + 0.5f) / (float) n); }
 
     // How much of the ambience leaves the front, for a surround of 0 to 1: the power stays the same.
@@ -97,7 +114,13 @@ void Upmix::prepare (double sampleRate)
     for (int i = 0; i < 2 * hop; ++i) synthesis[(size_t) i] = hann (i, 2 * hop) / res[0].window[(size_t) (longest - 2 * hop + i)];
 
     for (auto* v : { &frame, &spectrum, &bins2 }) v->assign ((size_t) longest, {});
-    for (auto* v : { &xl, &xr }) v->assign ((size_t) bins, {});
+    for (auto* v : { &xl, &xr, &inL, &inR }) v->assign ((size_t) bins, {});
+    double energy = 0;
+    for (float w : res[0].window) energy += (double) w * w;
+    loudness.resize ((size_t) bins);                         // so that their sum is the mean square of the signal
+    for (int k = 0; k < bins; ++k) loudness[(size_t) k] = (float) (loudnessAt (k * fs / longest) * (k == 0 || k == bins - 1 ? 1.0 : 2.0) / (energy * longest));
+    evenStep = 1.0 - std::exp (-hop / (kEvenTime * fs));
+    powers = {};
     for (auto* v : { &all, &arr, &alr, &wide1, &wide2, &wide3, &gainC1, &gainC2, &votes, &cutC, &cutA }) v->assign ((size_t) bins, 0.0f);
     running.assign ((size_t) bins + 1, 0.0);
     tmp.assign ((size_t) bins, 0.0f);
@@ -164,6 +187,8 @@ void Upmix::start (int newLayout, bool sub_) noexcept
     smTake = taken (smAmb); smDryAmb = dryOf (smAmb);
     for (size_t p : { 0u, 1u }) smDry[p] = s.dry[p] ? 1.0f : 0.0f;
     smJoined = s.joined ? 1.0f : 0.0f;
+    balance();                                              // the powers belong to the music, so they are still good
+    smLevel = s.even ? evenGain / s.lift : kHalf;
     cutUsed = -1;
 }
 
@@ -273,6 +298,54 @@ void Upmix::cutoffs() noexcept
     ramp (cutA, std::max (120.0f, want));
 }
 
+// x, c and a of this frame. Without ambience (3.0) that is 0.
+void Upmix::weigh() noexcept
+{
+    const float* const w = loudness.data();
+    const Cpx* const c = spectrum.data();
+    const bool surround = layout != three;
+    Powers p;
+    for (const bool isRight : { false, true })
+    {
+        const Cpx* const x = isRight ? inR.data() : inL.data();
+        const Cpx* const a = isRight ? xr.data() : xl.data();
+        float xx = 0, cc = 0, aa = 0, xc = 0, xa = 0, ca = 0;
+        auto of = [] (Cpx m, Cpx n) { return m.real() * n.real() + m.imag() * n.imag(); };
+        for (int k = 0; k < longest / 2 + 1; ++k)
+        {
+            const float g = w[k];
+            xx += g * of (x[k], x[k]); cc += g * of (c[k], c[k]); xc += g * of (x[k], c[k]);
+            if (surround) { aa += g * of (a[k], a[k]); xa += g * of (x[k], a[k]); ca += g * of (c[k], a[k]); }
+        }
+        p.xx += xx; p.cc += cc; p.aa += aa; p.xc += xc; p.xa += xa; p.ca += ca;
+    }
+    if (! (p.xx > kQuiet && p.xx < kAbsurd)) return;        // silence says nothing
+    auto follow = [this] (double& s, double v) { s += evenStep * (v - s); };
+    follow (powers.xx, p.xx); follow (powers.cc, p.cc); follow (powers.aa, p.aa);
+    follow (powers.xc, p.xc); follow (powers.xa, p.xa); follow (powers.ca, p.ca);
+}
+
+// Front: x - C c - T a on each side. Then the centre with 2 C^2 c^2, and the ambience elsewhere.
+// What shares a loudspeaker with the front is added to it there, as in process().
+void Upmix::balance() noexcept
+{
+    const Settings& s = published.get();
+    if (! s.hold)
+    {
+        const double C = layout == four || s.centreInFront ? 0.0 : std::clamp (s.centre, 0.0f, 1.0f);
+        const float amb = layout == three ? 0.0f : std::clamp (s.surround, 0.0f, 2.0f);
+        const bool second = layout == seven || layout == height;
+        const double other = ! second ? 0.0 : layout == seven ? 0.5 : 0.4;                           // of the power, for back or top
+        const double shared = (s.dry[0] ? 1.0 - other : 0.0) + (s.dry[1] ? other : 0.0);
+        const double T = (double) taken (amb) - shared * (double) dryOf (amb), loud = (double) (kAmbience * amb);
+        const auto& p = powers;
+        const double after = p.xx + C * C * p.cc + T * T * p.aa - 2.0 * (C * p.xc + T * p.xa - C * T * p.ca)
+                           + C * C * p.cc + loud * loud * (1.0 - shared) * p.aa;                      // cc counts both sides already
+        evenGain = after > 0.0 ? std::clamp ((float) std::sqrt (p.xx / after), kLeast, kMost) : 1.0f;
+    }
+    evenDb.store (s.even ? juce::Decibels::gainToDecibels (evenGain / (s.lift * kHalf)) : 0.0f, std::memory_order_relaxed);
+}
+
 void Upmix::runHop() noexcept
 {
     cutoffs();
@@ -300,6 +373,8 @@ void Upmix::runHop() noexcept
         gainC1[(size_t) k] *= sum; gainC2[(size_t) k] *= sum;
     }
 
+    std::copy (xl.begin(), xl.end(), inL.begin());
+    std::copy (xr.begin(), xr.end(), inR.begin());
     const bool surround = layout != three;
     for (int k = 0; k < bins; ++k)                          // wide1..3 = power of l and r, and what they share
     {
@@ -326,6 +401,9 @@ void Upmix::runHop() noexcept
             xr[(size_t) k] *= cutA[(size_t) k] * std::sqrt (std::min (1.0f, p / (rr + kFloor * e)));
         }
     }
+
+    weigh();
+    balance();
 
     // Back: two signals in each transform, as its real and its imaginary part.
     Cpx* const to = bins2.data();
@@ -379,8 +457,9 @@ void Upmix::process (const float* const* in, int numIn, float* const* out, int n
     const float toCentre = layout == four ? 0.0f : std::clamp (s.centre, 0.0f, 1.0f);
     const float toAmb = layout == three ? 0.0f : std::clamp (s.surround, 0.0f, 2.0f);
     const float take = taken (toAmb), dryAmb = dryOf (toAmb);           // the front keeps the rest of the power
+    float level = s.even ? evenGain / s.lift : kHalf;                   // else -3 dB for all: a centre with the power of two loudspeakers would clip
     auto land = [near = 6.0e-8f / glide] (float& x, float there) { if (std::fabs (there - x) < near) x = there; };   // a glide in floats never quite gets there
-    land (smCentre, toCentre); land (smAmb, toAmb); land (smTake, take); land (smDryAmb, dryAmb); land (smProgram, 1.0f);
+    land (smCentre, toCentre); land (smAmb, toAmb); land (smTake, take); land (smDryAmb, dryAmb); land (smProgram, 1.0f); land (smLevel, level);
     for (size_t p : { 0u, 1u }) land (smDry[p], s.dry[p] ? 1.0f : 0.0f);
     land (smJoined, s.joined ? 1.0f : 0.0f);
     // Side, and back or top: how the ambience is shared out. Squared where they add up in one loudspeaker.
@@ -400,6 +479,7 @@ void Upmix::process (const float* const* in, int numIn, float* const* out, int n
             ring[1][t & (unsigned) ringMask] = in[1][i];
             const float dl = ring[0][(t - late) & (unsigned) ringMask], dr = ring[1][(t - late) & (unsigned) ringMask];
 
+            smLevel += (level - smLevel) * glide;
             smCentre += (toCentre - smCentre) * glide;
             smAmb += (toAmb - smAmb) * glide;
             smTake += (take - smTake) * glide;
@@ -426,21 +506,20 @@ void Upmix::process (const float* const* in, int numIn, float* const* out, int n
                 }
             }
 
-            // -3 dB for all: a centre with the power of two loudspeakers would clip otherwise.
             for (int k = 0; k < count; ++k)
             {
                 const int r = bus.role[(size_t) k];
                 if (r < 0) continue;
-                float o = kHalf * role[r];
+                float o = smLevel * role[r];
                 if (k >= 2 && k < numIn && in[k] != nullptr)          // straight from the routing
                 {
                     direct[k][t & (unsigned) directMask] = in[k][i];
-                    o += kHalf * direct[k][(t - late) & (unsigned) directMask];
+                    o += smLevel * direct[k][(t - late) & (unsigned) directMask];
                 }
                 out[k][i] = smProgram * o;
             }
         }
         done += n;
-        if (fill == hop) { runHop(); fill = 0; }
+        if (fill == hop) { runHop(); fill = 0; if (s.even) level = evenGain / s.lift; }
     }
 }

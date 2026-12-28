@@ -786,6 +786,11 @@ def test_multichannel():
     for layout, sub, n in (('3', False, 3), ('4', False, 6), ('4', True, 6), ('5', False, 6), ('7', True, 8), ('5+2', True, 8), ('3', True, 4)):
         s, d = post({'layout': layout, 'sub': sub}); ok = lambda m: len(m) == 12 and all((x > -70) == bool(o['plays']) for x, o in zip(m, d['outs'])); m = meters(ok)
         check(s == 200 and len(d['bus']) == n and ok(m), f"{layout}{'.1' if sub else '.0'} plays on its loudspeakers and no others", (d['bus'], m))
+    # As loud as stereo: what it adds is shown, and heard on all of them.
+    s, d = post({'layout': '5', 'sub': False}); a = meters(); check(d['even'] is False and 'evenDb' not in d, 'off by itself', d)
+    s, d = post({'even': True}); time.sleep(.5); up = get()['evenDb']; ok = lambda m: all(1 <= y - x <= 7 for x, y in zip(a[:5], m)); m = meters(ok); check(s == 200 and d['even'] and 2.5 <= up <= 5 and ok(m), 'as loud as stereo', (up, a, m))
+    post({'solo': 'C'}); time.sleep(.3); check(abs(get()['evenDb'] - up) <= .3, 'one alone is as loud as with the others', (up, get()['evenDb'])); post({'solo': None})
+    post({'upmix': False}); check('evenDb' not in get() and get()['even'], 'nothing to add without the upmix'); post({'upmix': True, 'even': False, 'sub': True})
     s, d = post({'layout': '7', 'wires': {'C': [1], 'L': [3]}}); check(to(d)['C'] == 1 and to(d)['L'] == 3 and to(d)['Rb'] == 8 and [o['channel'] for o in d['outs']] == list(range(1, 13)), 'other channels, the EQ stays with the output', to(d))
     s, d = post({'wires': {'Lb': [11, 12]}}); ok = lambda m: min(m[10:]) > -70 and max(m[7:10]) < -100; m = meters(ok); check(ok(m), 'channels above eight', m)
     s, d = post({'wires': {'Lb': [7], 'Rb': [8]}, 'speaker': {'role': 'Ls', 'level': -6, 'distance': 150}}); ls = d['speakers'][4]
@@ -839,6 +844,7 @@ def test_multichannel():
     out('one'); check(post({'surround': 1})[0] == 200 and json.loads(e.rq('GET', '/api/output-profile')[1])['bus'] == [] and json.loads(e.rq('GET', '/api/eq')[1])['numChannels'] == 1, 'one channel plays as it always did')
 
     e.rq('POST', '/api/listening', {'mode': 'multichannel', 'device': 'big'}); post({'solo': 'C'}); check(get() == {**before, 'solo': 'C'}, 'the other output has kept its setup', get())
+    post({'upmix': False, 'even': True}); before = {**before, 'upmix': False, 'even': True}
     check(e.quit(), 'quits while it plays'); e.launch(); out('big'); check(get() == before, 'all of it is there after a restart, but nothing plays alone', get()); e.quit()
     e = Engine('speakers-bad', {'settings.json': json.dumps({'speakers': {'multichannel|mac': {'upmix': 'x', 'layout': 7, 'centre': 'nan', 'speakers': [1], 'subs': [5, {'channel': 'x'}]}, 'b': 5}})}, outputs=lst)
     go('multichannel'); out('mac'); check(get()['layout'] == '7' and get()['centre'] <= 1, 'a damaged setup does no harm', get()); e.quit()

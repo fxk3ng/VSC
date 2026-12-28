@@ -31,6 +31,7 @@ public:
         Gains gain {};
         std::array<float, kMax> delayMs {};                 // per output
         int centre = -1;                                    // output that has the centre for itself
+        float lift = 1.0f;                                  // of all gains, see wire()
     };
 
     // wires: one bit for each output. The upmix is 3 dB down, because its centre has the
@@ -48,6 +49,7 @@ public:
         const float all = upmix && count (used) <= 2 && count (c) != 1 ? 1.41421356f : 1.0f;
 
         Config r;
+        r.lift = all;
         for (size_t s = 0; s < (size_t) kSignals; ++s)
             for (size_t o = 0; o < (size_t) kMax; ++o)
                 if ((wires[s] >> o & 1u) != 0) r.gain[s][o] = all * level[s] / std::sqrt ((float) count (wires[s]));

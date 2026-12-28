@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.0
+
+### New
+- As loud as stereo: a switch for the upmix that makes it exactly as loud as the stereo it is made from, whatever the music and the sliders (Loudspeakers, Multichannel). It is off at first.
+
 ## 1.2.0
 
 ### New

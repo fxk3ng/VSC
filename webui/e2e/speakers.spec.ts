@@ -5,7 +5,7 @@ const ROLES = ['L', 'R', 'C', 'Sub', 'Ls', 'Rs', 'Lb', 'Rb', 'Tl', 'Tr']
 const strips = (n: number) => Array.from({ length: n }, () => ({ gain: 1, phase: false }))
 async function open(page: Page, o: { outputs?: number; now?: string; state?: object; slow?: number; own?: Record<string, number[]>; view?: string } = {}) {
   const sent: any[] = [], noises: any[] = [], routed: any[] = [], outputs = o.outputs ?? 8, own: Record<string, number[]> = { ...o.own }, trims: Record<number, any> = {}
-  let u: any = { upmix: true, layout: '5', sub: false, centre: 1, surround: 1, crossover: 80, solo: null, delayMs: 10.67, speakers: ROLES.map((role) => ({ role, level: role === 'Sub' ? -10 : 0, phase: false, distance: 200, cut: -1 })), ...o.state }, now = o.now ?? 'multichannel'
+  let u: any = { upmix: true, layout: '5', sub: false, centre: 1, surround: 1, even: false, crossover: 80, solo: null, delayMs: 10.67, speakers: ROLES.map((role) => ({ role, level: role === 'Sub' ? -10 : 0, phase: false, distance: 200, cut: -1 })), ...o.state }, now = o.now ?? 'multichannel'
   const many = () => now === 'multichannel', layout = () => (many() ? u.layout : '2'), plays = () => (many() ? outputs >= 2 : now === 'loudspeakers' && u.sub)
   const shape = () => { const l = layout(), b = ['L', 'R', l === '4' || l === '2' ? null : 'C', u.sub ? 'Sub' : null, ...(l === '3' || l === '2' ? [] : ['Ls', 'Rs']), ...(l === '7' ? ['Lb', 'Rb'] : l === '5+2' ? ['Tl', 'Tr'] : [])]; while (b[b.length - 1] === null) b.pop(); return b }
   const bus = () => (plays() ? shape() : [])
@@ -15,7 +15,7 @@ async function open(page: Page, o: { outputs?: number; now?: string; state?: obj
     const free = Array.from({ length: outputs }, (_, i) => i + 1).filter((c) => !Object.values(to).some((w) => w.includes(c))), shared = free.length < left.length
     for (const r of left) to[r] = !shared ? [free.shift()!] : r === 'C' ? [1, 2] : r === 'Sub' ? [] : /^L|Tl/.test(r) ? [1] : [2]
     const outs = Array.from({ length: Math.min(16, outputs) }, (_, i) => ({ channel: i + 1, plays: roles.filter((r) => to[r].includes(i + 1)) }))
-    return { ...u, mode: now, layout: layout(), outputs, shared, custom: Object.keys(own).length > 0, bus: bus(), outs: plays() ? outs : [], speakers: u.speakers.map((s: any) => ({ ...s, wires: to[s.role] ?? [], placed: outs.some((x) => x.plays[0] === s.role) })),
+    return { ...u, ...(u.even && u.upmix && many() ? { evenDb: 3.7 } : {}), mode: now, layout: layout(), outputs, shared, custom: Object.keys(own).length > 0, bus: bus(), outs: plays() ? outs : [], speakers: u.speakers.map((s: any) => ({ ...s, wires: to[s.role] ?? [], placed: outs.some((x) => x.plays[0] === s.role) })),
       subs: (to.Sub ?? []).map((channel) => ({ channel, level: 0, delay: 0, phase: false, back: false, ...trims[channel] })) }
   }
   const wide = () => bus().length || 2, kept = { device: 'ifc', deviceName: '', label: '' }, listening = () => ({ now, headphones: kept, loudspeakers: kept, multichannel: kept })
@@ -122,6 +122,16 @@ test('without the upmix the channels of the apps play as they are', async ({ pag
   await expect(page.getByRole('button', { name: /^Connect source/ })).toHaveCount(0)
   await page.getByRole('slider', { name: 'Source 3 volume' }).focus(); await page.keyboard.press('ArrowDown'); await expect.poll(() => e.routed.at(-1)?.inputs[2].gain).toBeCloseTo(0.891, 2)
   expect(e.routed.at(-1).matrix[4]).toEqual(Array(8).fill(false))                                                            // the wires of the upmix stay as they are
+})
+
+test('the upmix as loud as stereo: what it adds, undo, and when the volume is too high', async ({ page }) => {
+  const e = await open(page), even = page.getByRole('checkbox', { name: 'As loud as stereo' }), below = page.getByRole('heading', { name: 'Bass' }), at = await below.boundingBox()
+  await expect(even).not.toBeChecked(); await expect(page.getByText('+3.7 dB')).toHaveCount(0)
+  await even.check(); await expect.poll(() => e.sent).toEqual([{ even: true }]); await expect(page.getByText('+3.7 dB')).toBeVisible()
+  const limit = (reductionDb: number) => page.route('**/api/feedback', (r) => r.fulfill({ json: { enabled: true, active: false, frequency: 0, reductionDb } })), warned = page.getByText('Lower the volume a little.')
+  await expect(warned).toHaveCount(0); await limit(-2.4); await expect(warned).toBeVisible(); expect(await below.boundingBox()).toEqual(at)                  // nothing moves
+  await page.getByRole('switch', { name: 'Upmix on' }).uncheck(); await expect(even).toBeDisabled(); await expect(warned).toHaveCount(0); await expect(page.getByText('+3.7 dB')).toHaveCount(0)
+  await page.getByRole('switch', { name: 'Upmix on' }).check(); await expect(even).toBeChecked(); await undo(page).click(); await expect(even).not.toBeChecked(); await expect.poll(() => e.state().even).toBe(false); await expect(warned).toHaveCount(0)
 })
 
 test('every format can be chosen, and the drawing shows its loudspeakers', async ({ page }) => {

@@ -119,6 +119,9 @@ So far this is tested in calculated rooms only. In one of 6 x 4 x 2.5 m with two
 
 **Centre** and **Surround** say how much moves there. Without a subwoofer, bass stays in left and right.
 
+**As loud as stereo** makes up for what the upmix is quieter, so that switching it on and off (**B**) compares the sound and not the loudness. It is off at first. The number beside it
+is what VSC adds right now. The centre then needs more room: if VSC says that peaks get turned down, lower the volume of the Mac or the master in **Routing**.
+
 **The signals in Routing:** VSC always makes all signals of the layout, also for an output with only two channels. **Routing** shows each of them with
 its level, a fader, **Ø** for the phase and **S** to hear it alone, and lines to the outputs. Pull them as you like: one signal to several
 outputs (it stays as loud in total), several to one, or none. **Reset wires** goes back to what fits the output.
@@ -140,7 +143,12 @@ How it is calculated:
 - **Moved, not copied**: what goes to the centre is taken out of left and right, and so is half of the room sound. With Surround at 0 %, left, centre and right
   together are the original again (to -120 dB or better), so errors of the separation cancel to a large part in the room.
 - **Delay**: 512 samples, 10.7 ms at 48 kHz and 11.6 ms at 44.1 kHz; 1024 samples above 50 kHz. All channels are 3 dB quieter than before, because the
-  centre needs the room; not if two outputs share everything.
+  centre needs the room; not if two outputs share everything, and not with **As loud as stereo**.
+- **As loud as stereo**: all loudspeakers together get the same power as left and right had, weighted like loudness in ITU-R BS.1770. A fixed gain would not do: with music, the upmix is 3.0 to 4.2 dB
+  quieter, with Centre at 50 % up to 6 dB, and with Surround at 200 % it can be louder. VSC compares input and output over 3 s and changes only the common gain, by -3 to +7.6 dB at most. Loud and quiet passages
+  stay as they are. In 23 programmes with 10 settings, 0.3 dB were left over a whole programme, and 0.5 dB in any 3 s (0.9 dB with Surround at 200 %).
+  It counts what is sent to the loudspeakers, so set their levels first, best **From a measurement**. What it does not count: the same low voice from two loudspeakers adds up at the seat, by up to 3 dB more than from the centre alone.
+  With the volume of the Mac at full, loud music would need up to 4 dB more than there is, and the limiter takes that off again; from about -4 dB down there is enough room.
 
 Against a phasy or watery sound:
 

@@ -361,6 +361,22 @@ namespace
         }
         return sum;
     }
+    // Power weighted like loudness, both filters of ITU-R BS.1770 at 48 kHz.
+    double loud (const std::vector<float>& x, size_t from = 0, size_t to = ~(size_t) 0)
+    {
+        double a = 0, b = 0, c = 0, d = 0, sum = 0;
+        for (size_t i = 0; i < std::min (to, x.size()); ++i)
+        {
+            const double y = 1.53512485958697 * x[i] + a; a = -2.69169618940638 * x[i] + 1.69065929318241 * y + b; b = 1.19839281085285 * x[i] - 0.73248077421585 * y;
+            const double z = y + c; c = -2 * y + 1.99004745483398 * z + d; d = y - 0.99007225036621 * z; if (i >= from) sum += z * z;
+        }
+        return sum;
+    }
+    // How much louder all of y together is than left and right, dB.
+    double louder (const Channels& y, const std::vector<float>& l, const std::vector<float>& r, size_t from = 0, size_t to = ~(size_t) 0)
+    {
+        double s = 0; for (auto& c : y) s += loud (c, from, to); return 0.5 * db (s / (loud (l, from, to) + loud (r, from, to)));
+    }
     std::vector<float> noiseOf (unsigned seed, size_t n, float level)
     {
         std::vector<float> x (n); for (auto& v : x) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; v = level * (float) (int) seed * 4.66e-10f; } return x;
@@ -471,6 +487,30 @@ namespace
         y = upmixed (L, R, Upmix::five, true, true, {}, fs, 256, {}, {}, 3); const auto bass = upmixed (L, R, Upmix::five, true, false, {});
         check (errorDb (y[0], y[1]) < -119 && std::fabs (0.5 * db (power (y[0]) / power (bass[3]))) < 0.1, "upmix: solo of a signal that is not connected is heard on both", 0.5 * db (power (y[0]) / power (bass[3])));
         y = upmixed (none, none, Upmix::five, false, false, {}, fs, 256, {}, { piano, none, none, guitar }); e = std::max (std::fabs (shareDb (y[2], piano) + 3.01), std::fabs (shareDb (y[5], guitar) + 3.01)); check (e < 0.01, "upmix: further channels of the routing play along, in time", e);
+
+        // As loud as stereo: with the powers of these very sounds, whatever the sliders say. Half a second to settle.
+        {
+            const size_t from = 24000; const auto mixL = mixOf ({ { &L, 1 }, { &roomL, 1 } }), mixR = mixOf ({ { &R, 1 }, { &roomR, 1 } }); double most = 0, before = 0;
+            for (int layout : { Upmix::three, Upmix::four, Upmix::five, Upmix::seven, Upmix::height }) for (float centre : { 1.0f, 0.5f }) for (float room : { 0.0f, 1.0f, 2.0f })
+            {
+                if (layout != Upmix::five && (centre < 1 || std::fabs (room - 1) > 0.1f)) continue;
+                Upmix::Settings s; s.centre = centre; s.surround = room; before = std::min (before, louder (upmixed (mixL, mixR, layout, false, false, s), mixL, mixR, from));
+                s.even = true; const double v = louder (upmixed (mixL, mixR, layout, false, false, s), mixL, mixR, from); if (std::fabs (v) > std::fabs (most)) most = v;
+            }
+            check (std::fabs (most) < 0.3, "even: every layout and slider as loud as stereo (dB)", most); check (before < -4, "even: without it, up to (dB)", before);
+            auto s = full; s.even = true; y = upmixed (voice, voice, Upmix::five, false, false, s); e = louder (y, voice, voice, from); check (std::fabs (e) < 0.1, "even: a voice alone in the centre (dB)", e);
+            // Two outputs play the original anyway, as wired by the server: nothing to make up for. Above 100 % there is more room sound.
+            s = {}; s.even = true; s.dry = { true, true }; s.centreInFront = true; s.lift = 1.41421356f; y = upmixed (L, R, Upmix::seven, false, true, s); e = std::max (errorDb (y[0], L), errorDb (y[1], R)); check (e < -90, "even: two outputs stay the original (dB)", e);
+            s.surround = 2; y = upmixed (roomL, roomR, Upmix::seven, false, true, s); e = louder (y, roomL, roomR, from); s.even = false; const double off = louder (upmixed (roomL, roomR, Upmix::seven, false, true, s), roomL, roomR, from); check (std::fabs (e) < 0.3 && off > 1, "even: on two outputs also with more room sound (dB)", e);
+            // The gain knows what a slider does before it is heard: no dip while it settles.
+            s = full; s.even = true; const size_t turned = 400 * 256; y = upmixed (voice, voice, Upmix::five, false, false, s, fs, 256, [&s] (Upmix& u, size_t at) { if (at == turned) { auto t = s; t.centre = 0.5f; u.set (t); } });
+            e = louder (y, voice, voice, turned + 2400, turned + 26400); check (std::fabs (e) < 0.15, "even: at once after a slider was moved (dB)", e);
+            y = upmixed (tone, tone, Upmix::five, false, false, {}, fs, 256, [] (Upmix& u, size_t at) { Upmix::Settings t; if (at == 300 * 256) { t.even = true; u.set (t); } if (at == 450 * 256) { t.even = true; t.centre = 0.3f; u.set (t); } });
+            e = -300; for (auto& c : y) e = std::max (e, db (peakOf (clicks (c, fs), 48000, 144000))); check (e < -58, "click: even on, then a slider", e);
+            // Not from the level of the music: half as loud comes out half as loud. And silence changes nothing.
+            auto steps = L, other = R; for (size_t i = n / 2; i < n; ++i) { steps[i] *= 0.1f; other[i] *= 0.1f; } s = {}; s.even = true; y = upmixed (steps, other, Upmix::five, false, false, s); e = louder (y, steps, other, n / 2 + 4800); check (std::fabs (e) < 0.5, "even: leaves loud and quiet as they are (dB)", e);
+            auto odd = L; odd[50000] = 1e9f; y = upmixed (odd, R, Upmix::five, false, false, s); e = louder (y, L, R, 100000); check (std::fabs (e) < 0.3, "even: recovers from an absurd sample (dB)", e);
+        }
 
         // What it costs, and that nothing odd in the input stays.
         for (double rate : { 48000.0, 192000.0 })

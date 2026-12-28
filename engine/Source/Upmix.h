@@ -36,6 +36,14 @@
 //    Such all-pass filters change no level, unlike short noise filters.
 //  - Signals that share a loudspeaker with the front play without delay and all-pass:
 //    together they are the input again, and not a comb filter.
+// Loudness: a centre with the power of two loudspeakers needs 3 dB of room, so all of it is
+// 3 dB down. With `even` it is as loud as the stereo it is made from: all loudspeakers
+// together radiate the same power, weighted like loudness in ITU-R BS.1770. A fixed gain
+// cannot do that, because the parts are not quite independent (measured: 3.0 to 4.2 dB for
+// music, up to 6 with half of the centre). So the powers of input, centre and ambience and
+// what they have in common are averaged over 3 s, and the gain follows from them and the
+// settings, at once when those change. It never changes with the level of the music.
+//
 // What comes out are signals, one for each loudspeaker. SignalPatch brings them to the
 // channels of the output, which may be fewer.
 //
@@ -62,6 +70,11 @@ public:
         bool bassInFront = true;                            // no centre below either: there is no subwoofer
         std::array<bool, 2> dry {};                         // sides, back or top: on the same loudspeaker as the front
         bool joined = false;                                // back or top on the same one as the sides
+        bool even = false;                                  // as loud as stereo, else 3 dB down
+        // For that: the centre plays from left and right, what SignalPatch adds, and whether the
+        // gain stays as it is (while one signal plays alone).
+        bool centreInFront = false, hold = false;
+        float lift = 1.0f;
     };
 
     void set (const Settings&);                             // any thread but the audio thread
@@ -69,6 +82,7 @@ public:
 
     void prepare (double sampleRate);                       // allocates; while no callback runs
     int  getLatency() const { return 2 * hop; }             // samples
+    float getEvenDb() const { return evenDb.load (std::memory_order_relaxed); }    // what `even` adds
 
     // Audio thread. start() while the output is silent.
     void start (int layout, bool withSub) noexcept;
@@ -96,18 +110,27 @@ private:
     void spectra (Resolution&) noexcept;                    // fills xl, xr
     void average (std::vector<float>& p, const std::vector<int>& half, int bins, bool triangle = true) noexcept;
     void cutoffs() noexcept;
+    void weigh() noexcept;                                  // the powers of this frame, for `even`
+    void balance() noexcept;                                // the gain that follows from them
 
     double fs = 48000.0;
     int longest = 4096, hop = 256;
     std::vector<Resolution> res;
     std::vector<float> synthesis, lateWindow[3];            // the same for the surround: of the sides, back and top
-    std::vector<Cpx> frame, spectrum, xl, xr, bins2, turn[6];    // turn: delay and phase of the surround, left and right of each
+    std::vector<Cpx> frame, spectrum, xl, xr, inL, inR, bins2, turn[6];    // turn: delay and phase of the surround, left and right of each
     std::vector<double> running;
     std::vector<float> tmp;
     // ambience, on the bins of the longest window
     std::vector<float> all, arr, alr, wide1, wide2, wide3, gainC1, gainC2, votes, cutC, cutA;
     std::vector<int> wideHalf;
     float wideStep = 0, compactStep = 0;
+
+    // Averages over both sides: x is the input, c the centre, a the ambience.
+    struct Powers { double xx = 0, cc = 0, aa = 0, xc = 0, xa = 0, ca = 0; } powers;
+    std::vector<float> loudness;                            // of each bin, scaled to the power of the signal
+    double evenStep = 0;
+    float evenGain = 1.0f;                                  // of all signals, before the 3 dB
+    std::atomic<float> evenDb { 0.0f };
 
     // From the frames: centre, ambience left and right, then as the surround plays it.
     static constexpr int kTracks = 7;
@@ -119,7 +142,7 @@ private:
     Shape bus = shape (five, false);
     int layout = five;
     bool withSub = false, stale = true, limitUsed = false;
-    float smCentre = 1, smAmb = 1, smTake = 1, smDryAmb = 1, smProgram = 1, cutUsed = -1, glide = 0.002f;
+    float smCentre = 1, smAmb = 1, smTake = 1, smDryAmb = 1, smProgram = 1, smLevel = 1, cutUsed = -1, glide = 0.002f;
     std::array<float, 2> smDry {};
     float smJoined = 0;
 
