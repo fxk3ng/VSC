@@ -1,5 +1,5 @@
 #include "MeasureTool.h"
-#include "CoreAudioUtil.h"
+#include "SystemAudio.h"
 #include "DeviceList.h"
 #include "MessageThread.h"
 #include "Biquad.h"
@@ -95,7 +95,7 @@ juce::String MeasureTool::start (const Request& r, double outRate, int outChanne
     {
         const auto name = devicelist::juceName (r.mic, true);
         if (name.isEmpty()) { err = "This microphone is not connected."; return; }
-        type.reset (juce::AudioIODeviceType::createAudioIODeviceType_CoreAudio());
+        type = devicelist::createType();
         type->scanForDevices();
         device.reset (type->createDevice ({}, name));
         if (device == nullptr) { err = "The microphone cannot be opened."; return; }

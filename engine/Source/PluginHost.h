@@ -7,7 +7,9 @@
 #include <memory>
 #include <mutex>
 #include <thread>
-#include <sys/xattr.h>
+#if __APPLE__
+ #include <sys/xattr.h>
+#endif
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "AudioUnits.h"
 #include "PluginSlot.h"
@@ -74,11 +76,16 @@ public:
     // and remembers nothing. Seen on macOS 27.0.1.
     static juce::String blockedText (const juce::String& path)
     {
+       #if JUCE_MAC
         // Tests use another name: with the real one macOS would ask the user about them.
         const char* const other = std::getenv ("VSC_TEST_QUARANTINE");
         if (::getxattr (path.toRawUTF8(), other != nullptr ? other : "com.apple.quarantine", nullptr, 0, 0, 0) <= 0) return {};
         return "macOS blocks it, because it was downloaded and Apple does not know its maker. \"Open Anyway\" in System Settings does not help with plugins. "
                "If you trust it, enter this in Terminal, then search again: xattr -dr com.apple.quarantine \"" + path + "\"";
+       #else
+        juce::ignoreUnused (path);
+        return {};
+       #endif
     }
 
 private:

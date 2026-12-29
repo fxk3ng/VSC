@@ -46,7 +46,8 @@ public:
         fftSize = 1 << order;
         fft = std::make_unique<juce::dsp::FFT> (order);
         fftIn.assign ((size_t) fftSize, 0.0f);
-        fftData.assign ((size_t) (2 * fftSize), 0.0f);
+        frame.assign ((size_t) fftSize, {});
+        spectrum.assign ((size_t) fftSize, {});
         window.resize ((size_t) fftSize);
         for (int i = 0; i < fftSize; ++i)
             window[(size_t) i] = 0.5f - 0.5f * std::cos (6.28318530717958648f * (float) i / (float) (fftSize - 1));
@@ -159,8 +160,7 @@ private:
 
     float power (int b) const noexcept
     {
-        const float re = fftData[(size_t) (2 * b)], im = fftData[(size_t) (2 * b) + 1];
-        return re * re + im * im;
+        return std::norm (spectrum[(size_t) b]);
     }
 
     void analyseFrame() noexcept
@@ -170,12 +170,10 @@ private:
         {
             const float x = fftIn[(size_t) i];
             sq += x * x;
-            fftData[(size_t) (2 * i)]     = x * window[(size_t) i];
-            fftData[(size_t) (2 * i) + 1] = 0.0f;
+            frame[(size_t) i] = { x * window[(size_t) i], 0.0f };
         }
         const float rms = std::sqrt (sq / (float) fftSize);
-        fft->perform (reinterpret_cast<juce::dsp::Complex<float>*> (fftData.data()),
-                      reinterpret_cast<juce::dsp::Complex<float>*> (fftData.data()), false);
+        fft->perform (frame.data(), spectrum.data(), false);  // never in place: only the one of Apple can do that
 
         // Power over the useful band; the lowest bins are DC and rumble. The upper
         // limit is a fixed frequency so "mean" means the same at every rate.
@@ -261,7 +259,8 @@ private:
     // detector
     int fftSize = 1024;
     std::unique_ptr<juce::dsp::FFT> fft;
-    std::vector<float> fftIn, fftData, window;
+    std::vector<float> fftIn, window;
+    std::vector<juce::dsp::Complex<float>> frame, spectrum;
     int   fftPos = 0;
     int   persist = 0, lastPeakBin = -1, quietFrames = 0, rising = 0, loudFrames = 0;
     float lockPower = 0.0f, lastPower = 0.0f;

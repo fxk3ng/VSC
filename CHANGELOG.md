@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.4.0
+
+### New
+- VSC runs on Linux, with PipeWire: everything the Mac version does, except for Audio Units. As `.deb`, `.rpm` and `.tar.gz`, for Intel, AMD and ARM.
+- **Input format** in Routing: tell VSC that your DAW plays 5.1.4, or any other format from 1.0 to 9.1.6 and Auro-3D, and it mixes that to what you listen with, from headphones to 9.1.6. The order of the channels can be chosen, and so can every level of the mix.
+- **Same loudness**: such a mix is as loud as the original would be on loudspeakers of its own, whatever the music.
+- The upmix starts from any format, too: from 5.1 to 5.1.4 it makes the top and leaves the rest alone.
+- Loudspeakers in 5.1.4, 7.1.2, 7.1.4, 9.1.4 and 9.1.6.
+- A new app icon.
+
+### Changed
+- Upmix: left and right keep all of the room sound, and the surround adds to it. So left, right and centre together are always the original, and the front sounds cleaner. In 5.1.2 (called 5.1+2 before) the top is no room sound any more but a quiet, later copy of left and right, like the reflection from a ceiling.
+
+### Fixed
+- Sample rate and buffer size in Settings were empty and could not be changed since 1.1.
+
 ## 1.3.0
 
 ### New

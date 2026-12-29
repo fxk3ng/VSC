@@ -1,7 +1,8 @@
 #include "ControlServer.h"
 #include "ControlJson.h"
-#include "CoreAudioUtil.h"
+#include "SystemAudio.h"
 #include "Permissions.h"
+#include "Platform.h"
 #include "HttpGuard.h"
 #include "MessageThread.h"
 #include <httplib.h>
@@ -74,7 +75,7 @@ void ControlServer::updateSettings (const std::function<void (juce::DynamicObjec
 
 void ControlServer::newPairingToken()
 {
-    std::random_device rd;                  // the system CSPRNG on macOS
+    std::random_device rd;                  // the system CSPRNG
     std::string t;
     for (int i = 0; i < 16; ++i)
     {
@@ -87,7 +88,7 @@ void ControlServer::newPairingToken()
     updateSettings ([&t] (juce::DynamicObject& o) { o.setProperty ("pairingToken", juce::String (t)); });
 }
 
-void ControlServer::saveDucking (const ProcessTapManager::DuckSettings& d)
+void ControlServer::saveDucking (const AppMixer::DuckSettings& d)
 {
     updateSettings ([&d] (juce::DynamicObject& o) { o.setProperty ("ducking", duckingToVar (d)); });
 }
@@ -103,7 +104,7 @@ void ControlServer::writeNow()
 {
     { std::lock_guard<std::mutex> lk (saveMtx); if (! saveDue) return; saveDue = false; }
     const std::lock_guard<std::recursive_mutex> lk (stateMtx);
-    config.saveState (fullStateJson (engine, true, roomToVar()));
+    config.saveState (fullStateJson (engine, true, sourceToVar(), roomToVar()));
     if (std::exchange (speakersDue, false)) saveSpeakers();
     if (autoProfiles) saveCurrentProfile();
 }
@@ -309,8 +310,7 @@ bool ControlServer::start()
     updateBrowserPlugin();
 
     // Which plugins were in use. They start after everything else, see Main.cpp.
-    engine.getPlugins().open (config.getFolder(), juce::File::getSpecialLocation (juce::File::currentExecutableFile)
-                                                      .getParentDirectory().getSiblingFile ("Helpers").getChildFile ("vsc-plugin-check"));
+    engine.getPlugins().open (config.getFolder(), platform::pluginCheck());
 
     // Asked before every opening, so before the first device is restored.
     engine.chooseOutputPlan = [this] (const juce::String& uid) { return planFor (uid); };
@@ -320,6 +320,7 @@ bool ControlServer::start()
     if (auto state = config.loadState(); state.isNotEmpty())
     {
         auto parsed = juce::JSON::parse (state);
+        applySource (parsed.getProperty ("source", {}));
         applyFull (engine, parsed, true);
         applyRoom (parsed.getProperty ("room", {}));
 
@@ -432,8 +433,8 @@ bool ControlServer::buildAndListen()
         if (status == 0) { if (req.method == "POST") countChange (req.path); return Handled::Unhandled; }
         res.status = status;
         res.set_content (status == 401
-            ? "This device is not paired. On the Mac, open VSC > Settings > Other devices and use the pairing link shown there.\n"
-            : "Request refused.\n", "text/plain");
+            ? std::string ("This device is not paired. On the ") + platform::computer + ", open VSC > Settings > Other devices and use the pairing link shown there.\n"
+            : std::string ("Request refused.\n"), "text/plain");
         return Handled::Handled;
     });
     server->set_exception_handler ([] (const httplib::Request&, httplib::Response& res, std::exception_ptr e)
@@ -467,6 +468,7 @@ bool ControlServer::buildAndListen()
     addSceneRoutes();
     addSettingsRoutes();
     addSpeakerRoutes();
+    addSourceRoutes();
     addMeasureRoutes();
     addSyncRoutes();
 
@@ -541,6 +543,7 @@ void ControlServer::addSettingsRoutes()
         o->setProperty ("remote", remoteAccess.load());
         o->setProperty ("port", port);
         o->setProperty ("version", VSC_VERSION);
+        o->setProperty ("platform", platform::key);
         const auto ip = lanIPv4();
         o->setProperty ("ip", ip);
 
@@ -568,15 +571,34 @@ void ControlServer::addSettingsRoutes()
     // What the first-run guide checks off.
     server->Get ("/api/setup", [this] (const httplib::Request&, httplib::Response& res)
     {
-        const auto loopback = coreaudio::loopbackDevice();
+        const auto loopback = systemaudio::loopbackDevice();
         const auto mic = permissions::microphone();
         juce::DynamicObject::Ptr o = new juce::DynamicObject();
-        o->setProperty ("device", juce::String::fromUTF8 (coreaudio::name (loopback).c_str()));   // "" = no driver
+        o->setProperty ("device", juce::String::fromUTF8 (systemaudio::name (loopback).c_str()));   // "" = no driver
         o->setProperty ("microphone", mic == permissions::State::granted ? "granted"
                                     : mic == permissions::State::denied  ? "denied" : "undecided");
-        o->setProperty ("selected", loopback != kAudioObjectUnknown && coreaudio::defaultOutput() == loopback);
+        o->setProperty ("selected", loopback != systemaudio::noDevice && systemaudio::defaultOutput() == loopback);
         o->setProperty ("status", engine.getStatusText());
         reply (res, o);
+    });
+
+    // Makes VSC the output of the system, where that is ours to do: on a Mac the user does it, in the
+    // menu of the system.
+    server->Post ("/api/setup/output", [] (const httplib::Request&, httplib::Response& res)
+    {
+        const auto loopback = systemaudio::loopbackDevice();
+        replyOk (res, loopback != systemaudio::noDevice && systemaudio::setDefaultOutput (loopback));
+    });
+
+    // {do: "show" | "quit"}: a second start brings the window of the first one to the front, and the
+    // desktops on Linux have no menu to quit an app.
+    server->Post ("/api/window", [this] (const httplib::Request& req, httplib::Response& res)
+    {
+        const auto what = parseBody (req).getProperty ("do", {}).toString();
+        if (! httpguard::isLoopbackAddress (req.remote_addr)) return refuse (res, 403, juce::String ("Do this on the ") + platform::computer + " itself.");
+        if ((what != "show" && what != "quit") || ! onWindow) return refuse (res, 400, "Unknown command.");
+        onWindow (what == "show");
+        replyOk (res);
     });
 
     server->Get ("/api/settings", [this, settingsJson] (const httplib::Request& req, httplib::Response& res)

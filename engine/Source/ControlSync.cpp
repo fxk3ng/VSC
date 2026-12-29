@@ -58,6 +58,7 @@ void ControlServer::countChange (const std::string& path)
     if ((is ("/api/eq") && ! is ("/api/eq/in")) || is ("/api/listening") || is ("/api/output-device") || preset) ++counted.sound;
     if (is ("/api/routing/in") || preset) ++counted.routingIn;
     if ((is ("/api/routing") && ! is ("/api/routing/in")) || is ("/api/speakers") || preset) ++counted.routing;
+    if (is ("/api/source") || preset) ++counted.source;
     if (is ("/api/monitor")) ++counted.monitor;
     if (is ("/api/settings")) ++counted.settings;
 }
@@ -81,6 +82,8 @@ juce::String ControlServer::changesJson()
     part ("routingIn", mark() << counted.routingIn.load() << in.getRouter() << in.getNumInputChannels());
     part ("monitor", mark() << counted.monitor.load() << engine.getMonitorMono() << engine.getMonitorDim() << engine.getMonitorMute());
     part ("speakers", mark() << engine.getRouter() << planChanges.load() << soloRole << device.outputUid);     // the wires: left and right of 2.0 follow them
+
+    part ("source", mark() << counted.source.load() << planChanges.load() << device.outputUid << juce::JSON::toString (sourceToVar(), true));
 
     auto output = mark() << device.outputUid << device.sampleRate << device.bufferSize << listeningTo << currentPresetLabel << planChanges.load();
     for (auto& k : kept) output << k.device << k.deviceName << k.channel << k.label;

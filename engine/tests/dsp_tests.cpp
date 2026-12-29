@@ -13,10 +13,15 @@
 #include "../Source/SpeakerNoise.h"
 #include "../Source/SpectrumAnalyzer.h"
 #include "../Source/Upmix.h"
+#include "../Source/Formats.h"
+#include "../Source/SourceMix.h"
 #include <chrono>
 #include <complex>
 #include <cstdio>
 #include <functional>
+#include <limits>
+#include <memory>
+#include <string>
 #include <thread>
 
 namespace
@@ -301,7 +306,7 @@ namespace
 
     using Channels = std::vector<std::vector<float>>;
     // What the signals become on `outs` outputs, wired as said (one bit for each output).
-    Channels patched (const Channels& signals, const std::array<unsigned, 8>& wires, int outs, std::array<float, 8> level = { 1, 1, 1, 1, 1, 1, 1, 1 }, int solo = -1, double fs = 48000,
+    Channels patched (const Channels& signals, const std::array<unsigned, SignalPatch::kSignals>& wires, int outs, std::array<float, SignalPatch::kSignals> level = { 1, 1, 1, 1, 1, 1, 1, 1 }, int solo = -1, double fs = 48000,
                       const std::function<void (SignalPatch&, size_t)>& each = {})
     {
         SignalPatch p; p.prepare (fs); auto c = SignalPatch::wire (wires, level, 2, solo); p.set (c); p.start (c.plan);
@@ -317,7 +322,7 @@ namespace
         return out;
     }
     // On two outputs, as the server wires them: the centre on both, no subwoofer.
-    static constexpr std::array<unsigned, 8> kShared { 1, 2, 3, 0, 1, 2, 1, 2 };
+    static constexpr std::array<unsigned, SignalPatch::kSignals> kShared { 1, 2, 3, 0, 1, 2, 1, 2 };
 
     // Everything the upmix makes of l and r, without its own delay.
     Channels upmixed (const std::vector<float>& l, const std::vector<float>& r, int layout, bool sub, bool fold, const Upmix::Settings& s, double fs = 48000, int block = 256,
@@ -331,7 +336,7 @@ namespace
         for (size_t c = 0; c < more.size(); ++c) std::copy (more[c].begin(), more[c].end(), in[c + 2].begin() + (long) settled);
         for (size_t p = 0; p < in[0].size(); p += (size_t) block)
         {
-            const float* i[8] = {}; float* o[8] = {};
+            const float* i[16] = {}; float* o[16] = {};
             for (size_t c = 0; c < in.size(); ++c) i[c] = in[c].data() + p;
             for (size_t c = 0; c < out.size(); ++c) o[c] = Upmix::shape (layout, sub).role[c] >= 0 ? out[c].data() + p : nullptr;
             if (each && p >= settled) each (*u, p - settled);
@@ -408,15 +413,15 @@ namespace
         auto y = upmixed (L, R, Upmix::five, false, true, dry()); double e = std::max (errorDb (y[0], L), errorDb (y[1], R)); check (e < -110, "upmix: on two outputs all signals together are the input (dB)", e);
         for (int layout : { Upmix::five, Upmix::seven, Upmix::height }) for (float much : { 0.6f, 1.0f })
         {
-            Upmix::Settings s; s.surround = much; s.dry = { true, true }; y = upmixed (L, R, layout, false, true, s); e = std::max (errorDb (y[0], L), errorDb (y[1], R));
+            Upmix::Settings s; s.surround = much; s.dry = { true, true, true }; y = upmixed (L, R, layout, false, true, s); e = std::max (errorDb (y[0], L), errorDb (y[1], R));
             check (e < -110, "upmix: also with the surround, if it shares their loudspeakers (dB)", e);
         }
         y = upmixed (L, R, Upmix::seven, true, true, dry()); e = std::max (errorDb (y[0], L), errorDb (y[1], R)); check (e < -110, "upmix: also with a subwoofer that is not connected (dB)", e);
         for (int layout : { Upmix::three, Upmix::five, Upmix::seven, Upmix::height })
         {
-            auto s = dry(); s.centre = layout == Upmix::seven ? 0.5f : 1.0f; y = upmixed (L, R, layout, false, false, s);
+            Upmix::Settings s; s.centre = layout == Upmix::seven ? 0.5f : 1.0f; s.surround = layout == Upmix::five ? 2.0f : 1.0f; y = upmixed (L, R, layout, false, false, s);
             const auto l = mixOf ({ { &y[0], 1.41421356f }, { &y[2], 1.0f } }), r = mixOf ({ { &y[1], 1.41421356f }, { &y[2], 1.0f } });
-            e = std::max (errorDb (l, L), errorDb (r, R)); check (e < -110, "upmix: the ITU downmix is the input, 3 dB down (dB)", e);
+            e = std::max (errorDb (l, L), errorDb (r, R)); check (e < -110, "upmix: left, right and centre are always the input, 3 dB down (dB)", e);
         }
         for (double rate : { 44100.0, 96000.0, 192000.0 }) { y = upmixed (L, R, Upmix::five, false, true, dry(), rate); e = errorDb (y[0], L); check (e < -110, "upmix: the same at 44.1, 96 and 192 kHz (dB)", e); }
         const auto ref = upmixed (L, R, Upmix::seven, true, false, {});
@@ -443,12 +448,13 @@ namespace
         }
 
         // The ambience.
+        double worst = 0;
         y = upmixed (roomL, roomR, Upmix::five, false, false, {}); double front = power (y[0], 9600) + power (y[1], 9600) + power (y[2], 9600), back = power (y[4], 9600) + power (y[5], 9600);
-        check (back > 2 * front, "upmix: a diffuse room goes to the surround (dB over front)", 0.5 * db (back / front));
-        e = 0.5 * db (2 * (front + back) / (power (roomL, 9600) + power (roomR, 9600))); check (std::fabs (e) < 1.0, "upmix: and the power stays the same (dB)", e);
+        check (std::fabs (0.5 * db (back / front)) < 1.5, "upmix: a diffuse room plays in front and in the surround alike (dB over front)", 0.5 * db (back / front));
+        e = 0.5 * db (front / (0.5 * (power (roomL, 9600) + power (roomR, 9600)))); check (std::fabs (e) < 1.0, "upmix: and the front keeps all of it (dB)", e);
         auto minus = roomL; for (auto& v : minus) v = -v;
         y = upmixed (roomL, minus, Upmix::seven, false, false, {}); back = 0; for (size_t c = 4; c < 8; ++c) back += power (y[c], 9600); front = power (y[0], 9600) + power (y[1], 9600) + power (y[2], 9600);
-        check (std::fabs (0.5 * db (back / front) - 4.77) < 0.3, "upmix: opposite phase: half of it stays in front, the power is 1 : 3 (dB)", 0.5 * db (back / front));
+        check (std::fabs (0.5 * db (back / front)) < 0.1, "upmix: opposite phase plays in the surround as loud as in front (dB)", 0.5 * db (back / front));
         double alike = 0; for (size_t a = 4; a < 8; ++a) for (size_t b = a + 1; b < 8; ++b) { double s = 0; for (size_t i = 9600; i < n; ++i) s += (double) y[a][i] * y[b][i]; alike = std::max (alike, std::abs (s) / std::sqrt (power (y[a], 9600) * power (y[b], 9600))); }
         check (alike < 0.35, "upmix: four surround channels from one signal: worst correlation", alike);
 
@@ -457,11 +463,24 @@ namespace
         auto together = [&] (size_t a, size_t b) { double s = 0; for (size_t i = 9600; i < n; ++i) s += (double) y[a][i] * y[b][i]; return s / std::sqrt (power (y[a], 9600) * power (y[b], 9600)); };
         e = std::max ({ std::abs (together (4, 5)), std::abs (together (6, 7)), std::abs (together (4, 6)) }); check (e < 0.12, "upmix: the surround is not out of phase", e);
         y = upmixed (roomL, minus, Upmix::seven, false, false, {});
-        double rough = 0; for (size_t c : { 4u, 6u }) for (double f = 400; f < 12000; f *= 1.26) { const double v = 0.5 * db (band (y[c], f) / band (roomL, f)) + 3.01 + 3.01 + 1.25; rough = std::max (rough, std::abs (v)); }
+        double rough = 0; for (size_t c : { 4u, 6u }) for (double f = 400; f < 12000; f *= 1.26) { const double v = 0.5 * db (band (y[c], f) / band (roomL, f)) + 3.01 + 3.01; rough = std::max (rough, std::abs (v)); }
         check (rough < 0.7, "upmix: the surround has no colour of its own (dB)", rough);
 
+        // 5+2: the top is a copy of left and right, 12 dB below them, duller, 8 ms later, and without bass.
+        y = upmixed (roomL, roomR, Upmix::height, false, false, {}); worst = 0;
+        for (double f : { 400.0, 1000.0, 3000.0, 5000.0, 10000.0 }) { const double v = 0.5 * db (band (y[6], f) / band (roomL, f)) + 3.01 + 12.04 + 10 * std::log10 (1 + f * f / 25e6); if (std::fabs (v) > std::fabs (worst)) worst = v; }
+        check (std::fabs (worst) < 0.4, "upmix: the top is a quiet and duller copy (dB)", worst); e = 0.5 * db (band (y[6], 60) / band (roomL, 60)); check (e < -40, "upmix: and has no bass (dB)", e);
+        std::vector<float> click (n); click[96000] = 0.5f; y = upmixed (click, click, Upmix::height, false, false, {});
+        { const size_t at = (size_t) (std::max_element (y[6].begin(), y[6].end(), [] (float a, float b) { return std::fabs (a) < std::fabs (b); }) - y[6].begin()); check (std::labs ((long) at - 96000 - 384) <= 3, "upmix: and 8 ms later (ms)", ((double) at - 96000) / 48); }
+        // What shares a loudspeaker with the front adds nothing there, but its meter shows it.
+        {
+            auto u = std::make_unique<Upmix>(); Upmix::Settings s; s.dry = { true, true, true }; u->set (s); u->prepare (fs); u->start (Upmix::seven, false); Channels d (8, std::vector<float> (256)); float* o[8]; for (size_t i = 0; i < 8; ++i) o[i] = d[i].data();
+            double most = 0, seen = 0; for (size_t p = 0; p + 256 <= n; p += 256) { const float* i[2] = { roomL.data() + p, roomR.data() + p }; u->process (i, 2, o, 8, 256); most = std::max (most, peakOf (d[4], 0, 256)); seen = std::max (seen, (double) u->getAlone (4)); }
+            check (most <= 0 && seen > 0.003 && u->getAlone (0) <= 0, "upmix: a surround on a loudspeaker of the front is silent, its meter is not", seen);
+        }
+
         // Subwoofer: with the loudspeaker it is split from it adds up evenly.
-        double worst = 0;
+        worst = 0;
         for (double f : { 30.0, 50.0, 70.0, 80.0, 95.0, 130.0, 250.0 })
         {
             std::vector<float> x (n); for (size_t i = 0; i < n; ++i) x[i] = (float) sine (f, 0.2) ((double) i / fs);
@@ -476,7 +495,7 @@ namespace
         y = upmixed (tone, tone, Upmix::five, false, false, {}, fs, 256, [] (Upmix& u, size_t at) { if (at / 256 == 300) { Upmix::Settings s; s.centre = 0; s.surround = 0; u.set (s); } });
         e = -300; for (auto& c : y) e = std::max (e, db (peakOf (clicks (c, fs), 48000, 144000))); check (e < -60, "click: upmix settings", e);
         std::vector<float> high (n), low (n); for (size_t i = 0; i < n; ++i) { high[i] = (float) sine (300, 0.3) ((double) i / fs); low[i] = -high[i]; }
-        y = upmixed (high, low, Upmix::seven, false, false, {}, fs, 256, [] (Upmix& u, size_t at) { if (at / 256 == 300) { Upmix::Settings s; s.dry = { true, false }; u.set (s); } if (at / 256 == 500) { Upmix::Settings s; s.joined = true; u.set (s); } });
+        y = upmixed (high, low, Upmix::seven, false, false, {}, fs, 256, [] (Upmix& u, size_t at) { if (at / 256 == 300) { Upmix::Settings s; s.dry = { true, false, false }; u.set (s); } if (at / 256 == 500) { Upmix::Settings s; s.joined = { true, false }; u.set (s); } });
         e = -300; for (auto& c : y) e = std::max (e, db (peakOf (clicks (c, fs), 48000, 160000))); check (e < -55, "click: wires that bring the surround to the front", e);
         {
             auto u = std::make_unique<Upmix>(); u->prepare (fs); u->start (Upmix::five, false); std::vector<float> c;
@@ -500,7 +519,7 @@ namespace
             check (std::fabs (most) < 0.3, "even: every layout and slider as loud as stereo (dB)", most); check (before < -4, "even: without it, up to (dB)", before);
             auto s = full; s.even = true; y = upmixed (voice, voice, Upmix::five, false, false, s); e = louder (y, voice, voice, from); check (std::fabs (e) < 0.1, "even: a voice alone in the centre (dB)", e);
             // Two outputs play the original anyway, as wired by the server: nothing to make up for. Above 100 % there is more room sound.
-            s = {}; s.even = true; s.dry = { true, true }; s.centreInFront = true; s.lift = 1.41421356f; y = upmixed (L, R, Upmix::seven, false, true, s); e = std::max (errorDb (y[0], L), errorDb (y[1], R)); check (e < -90, "even: two outputs stay the original (dB)", e);
+            s = {}; s.even = true; s.dry = { true, true, true }; s.centreInFront = true; s.lift = 1.41421356f; y = upmixed (L, R, Upmix::seven, false, true, s); e = std::max (errorDb (y[0], L), errorDb (y[1], R)); check (e < -90, "even: two outputs stay the original (dB)", e);
             s.surround = 2; y = upmixed (roomL, roomR, Upmix::seven, false, true, s); e = louder (y, roomL, roomR, from); s.even = false; const double off = louder (upmixed (roomL, roomR, Upmix::seven, false, true, s), roomL, roomR, from); check (std::fabs (e) < 0.3 && off > 1, "even: on two outputs also with more room sound (dB)", e);
             // The gain knows what a slider does before it is heard: no dip while it settles.
             s = full; s.even = true; const size_t turned = 400 * 256; y = upmixed (voice, voice, Upmix::five, false, false, s, fs, 256, [&s] (Upmix& u, size_t at) { if (at == turned) { auto t = s; t.centre = 0.5f; u.set (t); } });
@@ -521,6 +540,206 @@ namespace
             std::printf ("info  upmix load, 7.1 at %3.0f kHz (%% of one core), slowest block (ms) %6.2f %6.3f\n", rate / 1000, 100 * all / (blocks * 64 / rate), 1000 * slowest);
         }
         auto bad = L; bad[50000] = 1e9f; y = upmixed (bad, R, Upmix::five, false, false, {}); e = 0; for (auto& c : y) e = std::max (e, peakOf (c, 150000, n)); check (e < 2 && e > 0.01, "upmix: recovers from an absurd sample", e);
+    }
+
+    //---- sources with a format -------------------------------------------------
+    // A second opinion on loudness: the K-weighting of ITU-R BS.1770 with the numbers that are printed there, for 48 kHz.
+    std::vector<float> weighted (const std::vector<float>& x)
+    {
+        std::vector<float> y (x.size()); double a1 = 0, a2 = 0, b1 = 0, b2 = 0, c1 = 0, c2 = 0;
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            const double in = x[i], u = 1.53512485958697 * in - 2.69169618940638 * a1 + 1.19839281085285 * a2 + 1.69065929318241 * b1 - 0.73248077421585 * b2;
+            const double v = u - 2 * b1 + b2 + 1.99004745483398 * c1 - 0.99007225036621 * c2;
+            a2 = a1; a1 = in; b2 = b1; b1 = u; c2 = c1; c1 = v; y[i] = (float) v;
+        }
+        return y;
+    }
+    // LKFS of a programme without gating; `roles` says how much each channel counts.
+    double lkfs (const Channels& x, const std::vector<int>& roles, size_t from = 0)
+    {
+        double sum = 0;
+        for (size_t c = 0; c < x.size(); ++c) if (roles[c] >= 0) sum += (double) formats::weight (roles[c]) * power (weighted (x[c]), from) / (double) (x[c].size() - from);
+        return -0.691 + db (sum) ;
+    }
+
+    // A programme for a format: something in every channel, some of it in several.
+    Channels programme (const formats::Channels& roles, size_t n)
+    {
+        const auto common = noiseOf (5, n, 0.12f), room = noiseOf (17, n, 0.05f); Channels c;
+        for (size_t i = 0; i < roles.size(); ++i)
+        {
+            const auto own = noiseOf (100 + 31 * (unsigned) i, n, 0.03f + 0.011f * (float) (i % 5));
+            const int r = roles[i]; std::vector<float> x (n);
+            if (r >= 0) for (size_t k = 0; k < n; ++k)
+                x[k] = own[k] + (r == Upmix::left || r == Upmix::right || r == Upmix::centre ? common[k] : r == Upmix::sub ? 0.0f : room[k] * (i % 2 ? 1.0f : 0.6f));
+            c.push_back (x);
+        }
+        return c;
+    }
+    // Source, router and patch, wired as the server does it for one output for each loudspeaker, or for left and right only.
+    struct Mixed { Channels out; std::vector<int> roles; float db = 0; };
+    Mixed mixed (const Channels& in, const formats::Channels& roles, const Upmix::Shape& shape, bool even, int block = 256, double fs = 48000,
+                 const std::function<void (Router::Config&, size_t)>& each = {}, bool spread = false)
+    {
+        const auto mix = formats::mix (formats::rolesOf (roles), formats::rolesOf (shape), spread);
+        SourceMix::Config c; c.on = true; c.even = even;
+        for (size_t i = 0; i < 16; ++i)
+        {
+            if (roles[i] < 0) continue;
+            c.weight[i] = formats::weight (roles[i]);
+            for (int o = 0; o < shape.count; ++o)
+                if (shape.role[(size_t) o] >= 0) { c.gain[i][(size_t) o] = mix[(size_t) roles[i]][(size_t) shape.role[(size_t) o]]; if (roles[i] != Upmix::sub) c.heard[i][(size_t) o] = c.gain[i][(size_t) o]; }
+        }
+        for (int o = 0; o < shape.count; ++o) c.counts[(size_t) o] = shape.role[(size_t) o] >= 0 ? formats::weight (shape.role[(size_t) o]) : 0.0f;
+        auto m = std::make_unique<SourceMix>(); m->set (c); m->prepare (fs); m->start ({});
+        Router r; Router::Config now; r.setConfig (now); r.prepare (fs);
+        Mixed y; y.out.assign ((size_t) shape.count, std::vector<float> (in[0].size())); y.roles.assign (shape.role.begin(), shape.role.begin() + shape.count);
+        for (size_t at = 0; at < in[0].size(); at += (size_t) block)
+        {
+            const int n = (int) std::min ((size_t) block, in[0].size() - at);
+            if (each) { each (now, at); r.setConfig (now); }
+            const float* i[16]; float* o[16] = {};
+            for (size_t k = 0; k < 16; ++k) i[k] = in[k].data() + at;
+            for (size_t k = 0; k < y.out.size(); ++k) o[k] = y.out[k].data() + at;
+            m->isOn(); m->listen (i, 16, n);
+            r.process (i, 16, o, shape.count, n, true, &m->gains(), m->level (r.pullInputs(), 1.0f));
+        }
+        y.db = m->getDb();
+        return y;
+    }
+
+    void sourceFormats()
+    {
+        using namespace formats;
+        auto of = [] (const char* f, int order) { std::string s; for (int r : channels (find (f), order)) if (r >= 0) s += std::string (s.empty() ? "" : " ") + names[r]; return s; };
+        auto is = [&] (const char* f, int order, const char* want) { const auto have = of (f, order); if (have != want) std::printf ("      %s: %s\n", f, have.c_str()); return have == want; };
+        check (is ("5.1", smpte, "L R C Sub Ls Rs") && is ("5.1", film, "L C R Ls Rs Sub") && is ("5.1", dts, "L R Ls Rs C Sub") && orders (find ("5.1")).size() == 3, "formats: 5.1 in its orders", 0);
+        check (is ("7.1", smpte, "L R C Sub Ls Rs Lb Rb") && is ("7.1", wav, "L R C Sub Lb Rb Ls Rs") && is ("7.1.2", film, "L C R Ls Rs Lb Rb Sub Tl Tr"), "formats: 7.1 and 7.1.2 in theirs", 0);
+        check (is ("5.1.4", smpte, "L R C Sub Ls Rs Tl Tr Tbl Tbr") && is ("7.1.4", smpte, "L R C Sub Ls Rs Lb Rb Tl Tr Tbl Tbr") && is ("9.1.6", smpte, "L R C Sub Ls Rs Lb Rb Lw Rw Tl Tr Tml Tmr Tbl Tbr"), "formats: with a top", 0);
+        check (is ("Auro 13.1", wav, "L R C Sub Lb Rb Ls Rs Tc Tl Tfc Tr Tbl Tbr") && is ("6.1", wav, "L R C Sub Cs Ls Rs") && find ("4.2") < 0 && orderOf (find ("5.1"), channels (find ("5.1"), film)) == film, "formats: Auro-3D as in its files", 0);
+        for (auto [f, l] : { std::pair { "5.1", Upmix::five }, { "7.1", Upmix::seven }, { "5.1.2", Upmix::height }, { "5.1.4", Upmix::fiveFour }, { "7.1.2", Upmix::sevenTwo }, { "7.1.4", Upmix::sevenFour }, { "9.1.4", Upmix::nineFour }, { "9.1.6", Upmix::nineSix } })
+            check (channels (find (f), smpte) == Upmix::shape (l, true).role, "formats: the signals have the usual order", Upmix::shape (l, true).count);
+
+        // The equations of BS.775, and the same for the top.
+        const Roles stereo = bit (Upmix::left) | bit (Upmix::right); constexpr float h = 0.70710678f;
+        auto near = [] (float a, float b) { return std::fabs (a - b) < 1e-5f; };
+        auto m = mix (rolesOf (channels (find ("5.1.4"), smpte)), stereo, false); bool ok = true;
+        for (int r : { Upmix::centre, Upmix::sideL, Upmix::topL, Upmix::topBackL }) ok = ok && near (m[(size_t) r][Upmix::left], h) && near (m[(size_t) r][Upmix::right], r == Upmix::centre ? h : 0.0f);
+        check (ok && near (m[Upmix::left][Upmix::left], 1) && near (m[Upmix::sub][Upmix::left], 0), "mix: 5.1.4 to stereo, everything at -3 dB, no LFE", m[Upmix::sideL][Upmix::left]);
+        m = mix (rolesOf (channels (find ("5.1.4"), smpte)), rolesOf (Upmix::shape (Upmix::five, true)), false);
+        check (near (m[Upmix::topL][Upmix::left], h) && near (m[Upmix::topBackL][Upmix::sideL], h) && near (m[Upmix::sideL][Upmix::sideL], 1) && near (m[Upmix::sub][Upmix::sub], 1), "mix: 5.1.4 to 5.1, front top to the front, back top to the surround", m[Upmix::topBackL][Upmix::sideL]);
+        m = mix (rolesOf (channels (find ("LCRS"), smpte)), stereo, false); check (near (m[backC][Upmix::left], 0.5f) && near (m[backC][Upmix::right], 0.5f), "mix: one surround channel to stereo", m[backC][Upmix::left]);
+        m = mix (rolesOf (channels (find ("5.1"), smpte)), rolesOf (Upmix::shape (Upmix::sevenFour, true)), true);
+        check (near (m[Upmix::sideL][Upmix::sideL], h) && near (m[Upmix::sideL][Upmix::backL], h) && near (m[Upmix::sideR][Upmix::backL], 0), "mix: with the upmix, the surround of 5.1 also plays from the back", m[Upmix::sideL][Upmix::backL]);
+
+        // Every format to every set of loudspeakers: nothing gets lost, nothing goes to a loudspeaker that is not there, both sides are alike.
+        double least = 9, most = 0; bool stray = false, uneven = false; int pairs = 0;
+        auto other = [] (int r) { return r <= Upmix::right ? 1 - r : r >= Upmix::sideL && r < Upmix::numRoles ? r ^ 1 : r; };
+        static_assert (Upmix::sideL % 2 == 0);
+        for (int f = 0; f < count(); ++f) for (int l = 0; l < Upmix::numLayouts; ++l) for (bool sub : { false, true }) for (bool spread : { false, true })
+        {
+            const auto source = rolesOf (channels (f, smpte)), to = rolesOf (Upmix::shape (l, sub)); const auto x = mix (source, to, spread); ++pairs;
+            for (int r = 0; r < numRoles; ++r)
+            {
+                double p = 0;
+                for (int t = 0; t < Upmix::numRoles; ++t)
+                {
+                    const float g = x[(size_t) r][(size_t) t]; p += g * g;
+                    stray = stray || (std::fabs (g) > 0 && ((to & bit (t)) == 0 || (source & bit (r)) == 0));
+                    uneven = uneven || ! near (g, x[(size_t) other (r)][(size_t) other (t)]);
+                }
+                if ((source & bit (r)) != 0 && r != Upmix::sub) { least = std::min (least, p); most = std::max (most, p); }
+            }
+        }
+        char n[90]; std::snprintf (n, sizeof n, "mix: %d pairs of format and loudspeakers, least power of a channel", pairs);
+        check (! stray && ! uneven && least > 0.249, n, least); check (most < 1.0001, "mix: and the most", most);
+    }
+
+    void sourceLoudness()
+    {
+        using namespace formats;
+        const size_t n = 48000 * 2, from = 48000 / 2; double worst = 0, without = 0; const char* where = "";
+        auto rolesIn = [] (const formats::Channels& c) { return std::vector<int> (c.begin(), c.end()); };
+        struct Case { const char* format; int layout; bool sub; };
+        for (auto c : { Case { "5.1.4", Upmix::two, false }, { "5.1.4", Upmix::five, true }, { "5.1.4", Upmix::height, true }, { "5.1.4", Upmix::fiveFour, true }, { "5.1", Upmix::two, true }, { "7.1.4", Upmix::two, false }, { "7.1.4", Upmix::fiveFour, false },
+                        { "9.1.6", Upmix::two, false }, { "9.1.6", Upmix::seven, true }, { "Auro 13.1", Upmix::two, false }, { "4.0", Upmix::three, false }, { "LCRS", Upmix::two, false }, { "2.0", Upmix::two, false } })
+        {
+            const auto roles = channels (find (c.format), smpte); const auto x = programme (roles, n); const double want = lkfs (x, rolesIn (roles), from);
+            const auto shape = Upmix::shape (c.layout, c.sub); const auto on = mixed (x, roles, shape, true), off = mixed (x, roles, shape, false);
+            const double e = lkfs (on.out, on.roles, from) - want, plain = lkfs (off.out, off.roles, from) - want;
+            if (std::fabs (e) > std::fabs (worst)) { worst = e; where = c.format; } without = std::fabs (plain) > std::fabs (without) ? plain : without;
+        }
+        check (std::fabs (worst) < 0.1, "loudness: every mix as loud as its source, BS.1770 (LU)", worst); if (std::fabs (worst) >= 0.1) std::printf ("      %s\n", where);
+        std::printf ("info  loudness: without that, up to (LU)                               %9.2f\n", without);
+
+        // On loudspeakers of its own nothing is touched, not even in the last bit.
+        const auto roles = channels (find ("5.1.4"), smpte), other = channels (find ("5.1.4"), film); const auto x = programme (roles, n), z = programme (other, n);
+        auto y = mixed (x, roles, Upmix::shape (Upmix::fiveFour, true), true); double e = 0; for (size_t c = 0; c < 10; ++c) for (size_t i = from; i < n; ++i) e = std::max (e, (double) std::fabs (y.out[c][i] - x[c][i]));
+        check (e < 1e-12, "loudness: 5.1.4 on 5.1.4 stays the same to the last bit", e);
+        y = mixed (z, other, Upmix::shape (Upmix::fiveFour, true), true); e = 0; for (size_t c = 0; c < 10; ++c) for (size_t k = 0; k < 10; ++k) if (other[k] == y.roles[c]) for (size_t i = from; i < n; ++i) e = std::max (e, (double) std::fabs (y.out[c][i] - z[k][i]));
+        check (e < 1e-12, "loudness: also in another order of channels", e);
+
+        // Not from the block size or the rate; at once after a fader; never from the level.
+        const auto two = Upmix::shape (Upmix::two, false); const auto ref = mixed (x, roles, two, true); e = 0;
+        for (int block : { 16, 480, 2048 }) e = std::max (e, std::fabs ((double) mixed (x, roles, two, true, block).db - ref.db)); check (e < 0.05, "loudness: the same gain with other block sizes (dB)", e);
+        // the noise is wider at a higher rate, so only the order of the difference
+        e = std::fabs ((double) mixed (x, roles, two, true, 512, 96000).db - ref.db); check (e < 0.3, "loudness: at 96 kHz (dB)", e);
+        auto down = x; for (size_t i = 0; i < n; ++i) { down[4][i] *= i < n / 2 ? 1 : 0.0316f; down[5][i] *= i < n / 2 ? 1 : 0.0316f; }
+        y = mixed (x, roles, two, true, 256, 48000, [] (Router::Config& c, size_t at) { c.inGain[4] = c.inGain[5] = at < n / 2 ? 1 : 0.0316f; });
+        e = lkfs (y.out, y.roles, n / 2 + 2400) - lkfs (down, rolesIn (roles), n / 2 + 2400); check (std::fabs (e) < 0.15, "loudness: right at once after a fader (LU)", e);
+        auto step = x; for (auto& c : step) for (size_t i = n / 2; i < n; ++i) c[i] *= 0.1f; y = mixed (step, roles, two, true);
+        e = lkfs (y.out, y.roles, n / 2) - lkfs (step, rolesIn (roles), n / 2); check (std::fabs (e) < 0.1, "loudness: quiet stays quiet (LU)", e);
+        std::vector<float> tone (n); for (size_t i = 0; i < n; ++i) tone[i] = 0.2f * (float) std::sin (2 * M_PI * 440 * (double) i / 48000); Channels all; for (int r : roles) all.push_back (r >= 0 ? tone : std::vector<float> (n));
+        y = mixed (all, roles, two, true, 256, 48000, [] (Router::Config& c, size_t at) { c.inGain[2] = at < 60000 ? 1 : 0.3f; c.inPhase[3] = at > 70000; });
+        e = std::max (db (peakOf (clicks (y.out[0], 48000), 24000, n)), db (peakOf (clicks (y.out[1], 48000), 24000, n))); check (e < -58, "click: a fader of a source with even loudness", e);
+        // The first sound: the gain starts as a sensible one, not as whatever the first block looks like.
+        y = mixed (all, roles, two, true); e = 20 * std::log10 (level (y.out[0], 24000, 4800, 440, 48000)); double first = 20 * std::log10 (level (y.out[0], 2400, 4800, 440, 48000)); std::printf ("info  loudness: the same tone everywhere, first against later (dB)      %9.2f\n", first - e);
+        // An LFE has no say in it, neither does something that is no number.
+        auto bass = x; for (size_t i = 0; i < n; ++i) bass[3][i] = 0.9f * (float) std::sin (2 * M_PI * 70 * (double) i / 48000); e = std::fabs (mixed (bass, roles, two, true).db - ref.db); check (e < 1e-6, "loudness: the LFE does not count (dB)", e);
+        auto bad = x; bad[1][20000] = std::numeric_limits<float>::quiet_NaN(); bad[4][30000] = 1e30f; y = mixed (bad, roles, two, true); e = std::fabs (y.db - ref.db); check (e < 0.3, "loudness: recovers from no number (dB)", e);
+
+        // Wires that lead nowhere by accident, and wires again: the router glides between both.
+        Router r; Router::Config c; r.setConfig (c); r.prepare (48000); Router::Gains g {}; for (size_t i = 0; i < 16; ++i) g[i][i % 2] = 0.3f;
+        Channels o (4, std::vector<float> (n)); for (size_t at = 0; at + 256 <= n; at += 256) { const float* i[16]; for (size_t k = 0; k < 16; ++k) i[k] = all[k].data() + at; float* q[4] = { o[0].data() + at, o[1].data() + at, o[2].data() + at, o[3].data() + at }; r.process (i, 16, q, 4, 256, true, (at / 25600) % 2 ? &g : nullptr); }
+        e = std::max (db (peakOf (clicks (o[0], 48000), 4800, n)), db (peakOf (clicks (o[1], 48000), 4800, n))); check (e < -58, "click: a format on and off", e);
+
+        for (double rate : { 48000.0, 192000.0 })
+        {
+            const auto full = channels (find ("9.1.6"), smpte); const auto p = programme (full, 48000); const auto t0 = std::chrono::steady_clock::now(); mixed (p, full, two, true, 256, rate);
+            std::printf ("info  source mix load, 9.1.6 to stereo at %3.0f kHz (%% of one core)      %9.3f\n", rate / 1000, 100 * std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count() / (48000 / rate));
+        }
+    }
+
+    // From a source that has more than two channels: what is there plays as it is, the rest is made.
+    void upmixOfFormats()
+    {
+        using namespace formats;
+        const size_t n = 96000; const auto roles = channels (find ("5.1"), smpte); const auto x = programme (roles, n);
+        Upmix::Settings s; s.given = rolesOf (roles); s.crossover = 0; const Channels more { x[2], x[3], x[4], x[5] };
+        auto y = upmixed (x[0], x[1], Upmix::fiveFour, true, false, s); check (y.size() == 10, "from 5.1: 5.1.4 has ten signals", (double) y.size());
+        auto run = [&] (int layout, const Upmix::Settings& how) { return upmixed (x[0], x[1], layout, false, false, how, 48000, 256, {}, more); };
+        y = run (Upmix::fiveFour, s); double e = -300; for (size_t c : { 0u, 1u, 2u, 4u, 5u }) { auto want = x[c]; for (auto& v : want) v *= 0.70710678f; e = std::max (e, errorDb (y[c], want)); }
+        check (e < -100, "from 5.1: these channels stay as they are (dB)", e);
+        auto of = [&] (size_t c, size_t to) { return 0.5 * db (power (y[c], 9600) / power (y[to], 9600)); };
+        check (of (6, 0) < -10 && of (6, 0) > -18 && of (8, 0) < -8 && of (8, 0) > -18, "from 5.1: the top is there, and quiet (dB)", of (6, 0)); check (of (8, 6) > 0, "from 5.1: the back of it has some of the surround (dB)", of (8, 6));
+        // When something can be heard at the top: after the loudspeakers below, the back after the front.
+        std::vector<float> click (n), none (n); click[48000] = 0.5f; y = upmixed (click, click, Upmix::nineSix, false, false, s); auto first = [&y] (size_t c) { const float top = [&] { float p = 0; for (float v : y[c]) p = std::max (p, std::fabs (v)); return p; }(); for (size_t i = 0; i < y[c].size(); ++i) if (std::fabs (y[c][i]) > 0.5f * top) return ((double) i - 48000) / 48; return -1.0; };
+        check (std::fabs (first (8) - 4) < 0.3 && std::fabs (first (10) - 8) < 0.5 && std::fabs (first (12) - 10.5) < 0.5 && std::fabs (first (14) - 13) < 0.5, "from 5.1: 9.1.6, wide 4 ms, top 8, 10.5 and 13 ms later", first (14));
+        // Stereo to all of them, as loud as it was.
+        double worst = 0; const auto mixL = programme (roles, n)[0], mixR = programme (roles, n)[1];
+        for (int layout : { Upmix::fiveFour, Upmix::sevenTwo, Upmix::sevenFour, Upmix::nineFour, Upmix::nineSix }) { Upmix::Settings t; t.even = true; const double v = louder (upmixed (mixL, mixR, layout, false, false, t), mixL, mixR, 24000); if (std::fabs (v) > std::fabs (worst)) worst = v; }
+        check (std::fabs (worst) < 0.3, "even: also with 5.1.4 to 9.1.6 (dB)", worst);
+        // Nothing for a pair that is there; a sudden format does not click.
+        std::vector<float> tone (n); for (size_t i = 0; i < n; ++i) tone[i] = 0.3f * (float) std::sin (2 * M_PI * 440 * (double) i / 48000);
+        y = upmixed (tone, tone, Upmix::nineSix, false, false, {}, 48000, 256, [] (Upmix& u, size_t at) { if (at / 256 == 180) { Upmix::Settings t; t.given = 0xffff; u.set (t); } });
+        e = -300; for (auto& c : y) e = std::max (e, db (peakOf (clicks (c, 48000), 24000, 90000))); check (e < -58, "click: the source has all channels now", e);
+        double rest = 0; for (size_t c = 2; c < y.size(); ++c) rest += power (y[c], 80000); check (rest < 1e-9, "from 9.1.6: nothing is made", rest); auto want = tone; for (auto& v : want) v *= 0.70710678f; y[0].erase (y[0].begin(), y[0].begin() + 80000); want.erase (want.begin(), want.begin() + 80000); check (errorDb (y[0], want) < -90, "from 9.1.6: left is left (dB)", errorDb (y[0], want));
+        {
+            auto u = std::make_unique<Upmix>(); u->prepare (48000); u->start (Upmix::nineSix, true); Channels d (16, std::vector<float> (64)); float* o[16]; for (size_t i = 0; i < 16; ++i) o[i] = d[i].data(); double all = 0; int blocks = 0;
+            for (size_t p = 0; p + 64 <= n; p += 64, ++blocks) { const float* i[6]; for (size_t k = 0; k < 6; ++k) i[k] = x[k].data() + p; const auto t0 = std::chrono::steady_clock::now(); u->process (i, 6, o, 16, 64); all += std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count(); }
+            std::printf ("info  upmix load, 9.1.6 at 48 kHz (%% of one core)                      %9.2f\n", 100 * all / (blocks * 64 / 48000.0));
+        }
     }
 
     // The signals of the upmix on the way to the outputs.
@@ -821,7 +1040,7 @@ namespace
 
 int main()
 {
-    eqResponse(); eqClicks(); eqStaleState(); eqLfoStable(); eqTrim(); router(); notANumber(); sharedList(); monitorStage(); outputPatch(); upmixing(); signalPatch(); bassManager(); feedbackGuard(); handover(); appRing(); clockLoop(); blockClock(); cpuLoad();
+    eqResponse(); eqClicks(); eqStaleState(); eqLfoStable(); eqTrim(); router(); notANumber(); sharedList(); monitorStage(); outputPatch(); upmixing(); sourceFormats(); sourceLoudness(); upmixOfFormats(); signalPatch(); bassManager(); feedbackGuard(); handover(); appRing(); clockLoop(); blockClock(); cpuLoad();
     std::printf ("\n%s (%d failed)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
 }

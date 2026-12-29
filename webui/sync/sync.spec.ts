@@ -102,7 +102,8 @@ test('a page that was in the background is up to date before anything can be cha
 const sends = (p: Page) => { const l: string[] = []; p.on('request', (r) => { if (r.method() === 'POST') l.push(new URL(r.url()).pathname) }); return l }
 
 test('a measurement tuned on one device: only that one sends the filters', async ({ browser }) => {
-  const s = await two(browser, async (send) => { await send('/api/listening', { mode: 'loudspeakers' }); await send('/api/measurements/file?name=Desk', measurement()) }), [mac, phone] = s.pages
+  const file = measurement()                            // takes seconds, and the engine closes a connection that is idle for 5 s
+  const s = await two(browser, async (send) => { await send('/api/listening', { mode: 'loudspeakers' }); await send('/api/measurements/file?name=Desk', file) }), [mac, phone] = s.pages
   try {
     for (const p of [mac, phone]) { await p.getByRole('tab', { name: 'Measurement' }).click(); await p.getByRole('button', { name: /^Desk/ }).first().click(); await p.waitForTimeout(1200) }       // choosing it plays it
     const curve = (p: Page, n: string) => p.getByRole('button', { name: n, exact: true }), label = async () => (await s.send('/api/eq')).preset
@@ -242,5 +243,38 @@ test('Undo takes back all that another device changed in quick succession, wires
     expect(gains(await r())).toEqual([.75, .7, 1])
     await undo(mac).click(); await expect.poll(async () => (await r()).matrix).toEqual(was.matrix); expect(gains(await r())).toEqual([.75, .7, 1])
     await undo(mac).click(); await expect.poll(async () => gains(await r())).toEqual([1, 1, 1]); await mac.waitForTimeout(400); await expect(undo(mac)).toBeDisabled()
+  } finally { await s.close() }
+})
+
+test('the input format: the usual mix, levels, wires, channels and Undo, on both', async ({ browser }) => {
+  const s = await two(browser), [mac, phone] = s.pages, api = () => s.send('/api/source'), format = (p: Page) => p.getByRole('combobox', { name: 'Input format' }), order = (p: Page) => p.getByRole('combobox', { name: 'Channels', exact: true })
+  const level = (p: Page, n: string) => p.getByRole('textbox', { name: `${n} in dB` }), carries = (p: Page, n: number) => p.getByRole('combobox', { name: `Channel ${n} carries` }), usual = (p: Page) => p.getByRole('button', { name: 'Usual mix' })
+  try {
+    await both([mac, phone], 'Routing'); await expect(format(mac)).toHaveValue('auto'); await expect(order(mac)).toBeDisabled(); await expect(mac.getByRole('checkbox', { name: 'Same loudness' })).toBeDisabled()
+    await format(mac).selectOption('5.1.4'); await expect(format(phone)).toHaveValue('5.1.4', { timeout: SOON }); await expect(phone.locator('[data-wire]')).toHaveCount(10)
+    await expect(level(mac, 'Surround left to left')).toHaveValue('-3.0'); await expect(level(mac, 'LFE to left')).toHaveValue(''); await expect(mac.getByRole('checkbox', { name: 'Same loudness' })).toBeChecked()
+
+    // A level, by hand. Nonsense and Escape change nothing, an empty field disconnects.
+    await level(mac, 'Surround left to left').fill('-6,5'); await mac.keyboard.press('Enter'); await expect(level(phone, 'Surround left to left')).toHaveValue('-6.5', { timeout: SOON }); expect((await api()).own).toEqual({ 'Ls>L': -6.5 })
+    await level(mac, 'Centre to left').fill('loud'); await mac.keyboard.press('Enter'); await level(mac, 'Centre to left').fill('-20'); await mac.keyboard.press('Escape'); await expect(level(mac, 'Centre to left')).toHaveValue('-3.0'); expect((await api()).own).toEqual({ 'Ls>L': -6.5 })
+    await level(phone, 'Top left to left').fill(''); await phone.keyboard.press('Enter'); await expect(mac.locator('[data-wire="6-0"]')).toHaveCount(0, { timeout: SOON }); await expect(mac.locator('[data-wire]')).toHaveCount(9)
+    // A wire: the usual level where there is one, else as it is.
+    await mac.getByRole('button', { name: 'Connect Channel 7, Top left' }).focus(); for (const k of ['Enter', 'Enter']) await mac.keyboard.press(k); await expect(level(mac, 'Top left to left')).toHaveValue('-3.0'); await mac.keyboard.press('ArrowRight'); await mac.keyboard.press('Enter'); await expect(level(phone, 'Top left to right')).toHaveValue('0.0', { timeout: SOON }); await mac.keyboard.press('Escape')
+    const c = await s.send('/api/routing'); expect(c.matrix.flat().filter(Boolean)).toHaveLength(2)                                                                        // those of Routing are still there
+    await undo(mac).click(); await expect(level(phone, 'Top left to right')).toHaveValue('', { timeout: SOON }); await undo(mac).click(); await expect(level(phone, 'Top left to left')).toHaveValue('', { timeout: SOON })
+    await usual(phone).click(); await expect(usual(mac)).toBeDisabled({ timeout: SOON }); expect((await api()).own).toEqual({}); await undo(phone).click(); await expect.poll(async () => (await api()).own).toEqual({ 'Ls>L': -6.5, 'Tl>L': null })
+
+    // The channels: in the order of films, then two of them swapped.
+    await order(mac).selectOption('film'); await expect(carries(phone, 2)).toHaveValue('C', { timeout: SOON }); await carries(phone, 2).selectOption('R'); await expect(carries(mac, 3)).toHaveValue('C', { timeout: SOON }); await expect(order(mac)).toHaveValue('own')
+    await undo(phone).click(); await expect(order(mac)).toHaveValue('film', { timeout: SOON })
+    await mac.getByRole('checkbox', { name: 'Same loudness' }).uncheck(); await expect(phone.getByRole('checkbox', { name: 'Same loudness' })).not.toBeChecked({ timeout: SOON }); await undo(mac).click(); await expect.poll(async () => (await api()).even).toBe(true)
+    // Back to nothing said, and from there to all of it.
+    await format(mac).selectOption('auto'); await expect(phone.locator('[data-wire]')).toHaveCount(2, { timeout: SOON }); await expect(mac.getByRole('region', { name: 'Mix' })).toHaveCount(0)
+    await undo(mac).click(); await expect(order(mac)).toHaveValue('film'); await expect.poll(async () => (await api()).own).toEqual({ 'Ls>L': -6.5, 'Tl>L': null }); await expect(carries(phone, 6)).toHaveValue('Sub', { timeout: SOON })
+
+    // More loudspeakers: a mix of their own.
+    await mode(mac, 'Multichannel').click(); await expect.poll(async () => (await api()).to.length).toBeGreaterThan(4); expect((await api()).own).toEqual({}); await s.send('/api/speakers', { layout: '5+4', sub: true })
+    await mac.getByRole('tab', { name: 'Apps to signals' }).click(); await expect(mac.locator('[data-wire]')).toHaveCount(10); await expect(mac.getByRole('region', { name: 'Mix' }).getByRole('row')).toHaveCount(11)
+    await format(mac).selectOption('5.1'); await expect(mac.getByText('The upmix makes Tl, Tr, Tbl, Tbr.')).toBeVisible()
   } finally { await s.close() }
 })

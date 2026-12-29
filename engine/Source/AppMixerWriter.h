@@ -1,7 +1,8 @@
 #pragma once
 
 #include <juce_audio_devices/juce_audio_devices.h>
-#include "ProcessTapManager.h"
+#include "AppMixer.h"
+#include "DeviceList.h"
 
 //==============================================================================
 // AppMixerWriter — opens VSC 16ch as an OUTPUT device and writes the per-app
@@ -15,7 +16,7 @@
 class AppMixerWriter : private juce::AudioIODeviceCallback
 {
 public:
-    explicit AppMixerWriter (ProcessTapManager& m) : mixer (m) {}
+    explicit AppMixerWriter (AppMixer& m) : mixer (m) {}
     ~AppMixerWriter() override { stop(); }
 
     // Message thread, about once a second and after device changes: opens the
@@ -36,8 +37,8 @@ private:
 
     juce::String start (const juce::String& loopbackName);
 
-    juce::AudioDeviceManager dm;
+    devicelist::Manager dm;
     juce::uint32 lastAttempt = 0;
-    ProcessTapManager& mixer;
+    AppMixer& mixer;
     bool active = false;
 };

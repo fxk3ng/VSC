@@ -79,10 +79,12 @@ const Levels = memo(function Levels({ side, ins, outs, master, lines }: { side: 
 // names: of the sources and the outputs, if they are not just numbered. strips: false
 // if the outputs lead to something else and have no level here. fixed: the wires are
 // only shown. solo: a button on
-// every source; `now` is the one that plays alone.
-export default function RoutingView({ config, onChange, side, sourceTitle, destTitle, blocked = [], sources, outputs, lines = same, strips = true, fixed = false, solo, hint }: {
+// every source; `now` is the one that plays alone. levels: dB of each wire, a quiet one is
+// drawn fainter. roles: what each source carries, to choose above it.
+export default function RoutingView({ config, onChange, side, sourceTitle, destTitle, blocked = [], sources, outputs, lines = same, strips = true, fixed = false, solo, hint, levels, roles }: {
   config: RoutingConfig; onChange: (c: RoutingConfig) => void; side: 'in' | 'out'; sourceTitle: string; destTitle: string; blocked?: boolean[]
   sources?: [string, string][]; outputs?: [string, string][]; lines?: Lines; strips?: boolean; fixed?: boolean; solo?: { now: number; pick: (i: number) => void }; hint?: string
+  levels?: (number | null)[][]; roles?: { now: (string | null)[]; all: readonly (readonly [string, string, string])[]; pick: (i: number, role: string | null) => void }
 }) {
   const box = useRef<HTMLDivElement>(null)
   const svg = useRef<SVGSVGElement>(null)
@@ -100,7 +102,7 @@ export default function RoutingView({ config, onChange, side, sourceTitle, destT
     return () => watch.disconnect()
   }, [])
 
-  const nIn = config.numInputs, nOut = config.numOutputs, H = strips ? OUT.db + 68 : OUT.node + 60
+  const nIn = config.numInputs, nOut = config.numOutputs, head = roles ? 34 : 0, H = head + (strips ? OUT.db + 68 : OUT.node + 68)
   const W = Math.max(width, nIn * MIN_COL, (nOut + 1) * MIN_COL)
   const columns = (n: number) => { const c = Math.min(W / n, MAX_COL); return Array.from({ length: n }, (_, i) => (W - n * c) / 2 + (i + 0.5) * c) }
   const key = `${W} ${nIn} ${nOut} ${strips}`
@@ -123,7 +125,7 @@ export default function RoutingView({ config, onChange, side, sourceTitle, destT
     onChange({ ...config, matrix })
   }
 
-  const at = (e: { clientX: number; clientY: number }) => { const r = svg.current!.getBoundingClientRect(), z = r.width / W; return { x: (e.clientX - r.left) / z, y: (e.clientY - r.top) / z } }   // z: see Zoom.tsx
+  const at = (e: { clientX: number; clientY: number }) => { const r = svg.current!.getBoundingClientRect(), z = r.width / W; return { x: (e.clientX - r.left) / z, y: (e.clientY - r.top) / z - head } }   // z: see Zoom.tsx
   const move = (e: React.PointerEvent) => {
     const d = drag.current
     if (!d) return
@@ -203,11 +205,15 @@ export default function RoutingView({ config, onChange, side, sourceTitle, destT
     <div className="routing" ref={box}>
       <svg ref={svg} width={W} height={H} onPointerMove={move} onPointerUp={up} onPointerCancel={up} role="group" aria-label="Routing">
         <text x={14} y={24} style={{ fill: 'var(--text)', fontSize: 16, fontWeight: 600 }}>{sourceTitle}</text>
+        {roles && ins.map((x, i) => <foreignObject key={i} x={x - 27} y={36} width={54} height={30}>
+          <select className="field role" value={roles.now[i] ?? ''} aria-label={`Channel ${i + 1} carries`} title={roles.all.find(([r]) => r === roles.now[i])?.[2] ?? 'Nothing'} onChange={(e) => roles.pick(i, e.target.value || null)}>
+            <option value="">–</option>{roles.all.map(([r, short]) => <option key={r} value={r}>{short}</option>)}</select></foreignObject>)}
         <text x={14} y={H - 14} style={{ fill: 'var(--text)', fontSize: 16, fontWeight: 600 }}>{destTitle}</text>
+        <g transform={head ? `translate(0 ${head})` : undefined}>
         <Levels side={side} ins={ins} outs={outs} master={strips ? master : null} lines={lines} />
         {ins.flatMap((x1, i) => outs.map((x2, o) => config.matrix[i]?.[o] && (
-          <path key={`${i}-${o}`} data-wire={`${i}-${o}`} d={path(x1, IN.node, x2, OUT.node)} fill="none" stroke={blocked[o] ? 'var(--dim)' : 'var(--accent)'} strokeDasharray={blocked[o] ? '3 7' : undefined} strokeWidth={2.6} style={{ cursor: fixed ? undefined : 'grab' }}
-            onPointerDown={fixed ? undefined : (e) => { if (pull(e, i)) wire(i, o, false) }} />)))}
+          <path key={`${i}-${o}`} data-wire={`${i}-${o}`} d={path(x1, IN.node, x2, OUT.node)} fill="none" stroke={blocked[o] ? 'var(--dim)' : 'var(--accent)'} strokeDasharray={blocked[o] ? '3 7' : undefined} strokeWidth={2.6} opacity={levels?.[i]?.[o] == null ? undefined : Math.max(0.25, Math.min(1, Math.pow(10, levels[i][o]! / 20)))} style={{ cursor: fixed ? undefined : 'grab' }}
+            onPointerDown={fixed ? undefined : (e) => { if (pull(e, i)) wire(i, o, false) }}>{levels?.[i]?.[o] != null && <title>{`${src(i)[1]} to ${dst(o)[1]}: ${levels[i][o]!.toFixed(1)} dB`}</title>}</path>)))}
         {drag.current?.kind === 'wire' && cursor && <path d={path(ins[drag.current.from], IN.node, cursor.x, cursor.y)} fill="none" stroke="#fff" strokeWidth={2.6} strokeDasharray="6 4" />}
         {pick && <path d={path(ins[pick.from], IN.node, outs[pick.to], OUT.node)} fill="none" stroke="#fff" strokeWidth={2.6} strokeDasharray="6 4" pointerEvents="none" />}
         {ins.map((x, i) => (
@@ -231,6 +237,7 @@ export default function RoutingView({ config, onChange, side, sourceTitle, destT
         ))}
         {strips && <text x={master} y={OUT.phase + 5} textAnchor="middle" style={{ fill: 'var(--text)', fontWeight: 600 }}>Master</text>}
         {strips && fader(master, 'master', 0, 'Master')}
+        </g>
       </svg>
     </div>
     <p className="hint">{!fixed && 'Pull a line from an upper dot to a lower one to connect them. Pull a line away to disconnect it. '}Double-click a fader for 0 dB. Ø inverts the phase.{solo && ' S plays one alone.'}{hint && ` ${hint}`}</p>

@@ -1,5 +1,7 @@
 import type React from 'react'
 import { useState } from 'react'
+import { post } from './api'
+import { isLinux } from './system'
 import { TourOffer } from './Tour'
 import { Btn } from './ui'
 import { keep, usePoll } from './usePoll'
@@ -16,7 +18,7 @@ export default function SetupGuide({ e, onTour }: { e: Engine; onTour: () => voi
   const [setup, setSetup] = useState<Setup | null>(null)
   const [hidden, setHidden] = useState(false)
   const [done, setDone] = useState(stored)
-  const onMac = e.connected === true && e.remote.local !== false
+  const onMac = e.connected === true && e.remote.local !== false, linux = isLinux(e.remote.platform)
   usePoll<Setup>('/api/setup', 2000, onMac, (d) => {
     if (!d.microphone) return
     setSetup(keep<Setup | null>(d))
@@ -35,9 +37,10 @@ export default function SetupGuide({ e, onTour }: { e: Engine; onTour: () => voi
       <div className="line"><h2 className="grow">Set up VSC</h2><Btn onClick={close}>{ready && setup.selected ? 'Done' : 'Hide'}</Btn></div>
       <ol>
         {step(!!setup.device, 'Virtual sound device', setup.device
-          ? <span className="dim">{setup.device} is installed.</span>
-          : <span>Not found. Run the VSC installer again with “Sound device” selected, or install BlackHole 16ch.</span>)}
-        {step(setup.microphone === 'granted', 'Permission to receive sound', setup.microphone === 'granted'
+          ? <span className="dim">{setup.device} {linux ? 'is ready.' : 'is installed.'}</span>
+          : linux ? <span>VSC cannot reach PipeWire, the sound service that it needs. Install or start it, then open VSC again.</span>
+            : <span>Not found. Run the VSC installer again with “Sound device” selected, or install BlackHole 16ch.</span>)}
+        {!linux && step(setup.microphone === 'granted', 'Permission to receive sound', setup.microphone === 'granted'
           ? <span className="dim">Allowed.</span>
           : setup.microphone === 'undecided' ? <span>macOS is asking now: click Allow. It says “microphone”, but VSC only listens to its own sound device until you choose a microphone.</span>
             : <><span>Switch on VSC Engine in this list, then quit VSC and open it again.</span><a className="btn" href={PANE + 'preference.security?Privacy_Microphone'}>Open Microphone settings</a></>)}
@@ -47,11 +50,12 @@ export default function SetupGuide({ e, onTour }: { e: Engine; onTour: () => voi
             {e.devices.map((d) => <option key={d.uid} value={d.uid}>{d.name}</option>)}
           </select></>)}
         {step(setup.selected, 'Send the sound to VSC', setup.selected
-          ? <span className="dim">{setup.device} is the output of your Mac.</span>
+          ? <span className="dim">{setup.device} is the output of your {linux ? 'computer' : 'Mac'}.</span>
+          : linux ? <><span>Then every app plays through VSC. When you quit VSC, your old output is back.</span><Btn look="go" disabled={!setup.device} onClick={() => { post('/api/setup/output', {}).catch(() => {}) }}>Use VSC as the output</Btn></>
           : <><span>In the Sound settings, choose {setup.device || 'VSC 16ch'} as the output.</span><a className="btn" href={PANE + 'Sound-Settings.extension'}>Open Sound settings</a></>)}
       </ol>
-      <p className="dim">For a volume per app, macOS also asks to let VSC record system audio. Click Allow. You can change it later under
-        Privacy &amp; Security → Screen &amp; System Audio Recording.</p>
+      {!linux && <p className="dim">For a volume per app, macOS also asks to let VSC record system audio. Click Allow. You can change it later under
+        Privacy &amp; Security → Screen &amp; System Audio Recording.</p>}
     </section>
   )
 }

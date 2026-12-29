@@ -12,7 +12,7 @@
 //           and Naumann 2001; Celestinos and Nielsen 2008).
 //
 // Only level, delay, polarity and the usual crossover: no all-pass filters, and no crossover
-// chosen by how the seats differ. Both are patented (docs/DEVELOPMENT.md).
+// chosen by how the seats differ. On purpose, so leave both out.
 import { average, Average, combine, fft, FREQS, mid, playsFrom, responseOf, Shot, STEADY, Window } from './measure'
 import { centreOf, Item, Shots, Who } from './library'
 import type { Role } from './speakerSetup'

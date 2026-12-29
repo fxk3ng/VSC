@@ -5,15 +5,15 @@ import OutputOf, { LISTEN } from './OutputOf'
 import { Btn, Check, ConfirmBtn, CopyBtn } from './ui'
 import type { Engine } from './useEngine'
 import { SOURCE_URL, SUPPORT_URL } from './links'
+import { post } from './api'
+import { computer, inWindow, isLinux } from './system'
 
 const kHz = (r: number) => `${r % 1000 === 0 ? r / 1000 : (r / 1000).toFixed(1)} kHz`
 
-// Set by the app window, which shows this same page.
-const inWindow = new URLSearchParams(location.search).has('window')
-
 export default function SettingsPanel({ e, onTour }: { e: Engine; onTour: () => void }) {
   const { audio, remote } = e
-  const busy = e.switching
+  const busy = e.switching, linux = isLinux(remote.platform)
+  const quit = () => { post('/api/window', { do: 'quit' }).catch(() => {}) }
   return (
     <section className="panel settings" aria-label="Settings">
       <div>
@@ -77,13 +77,13 @@ export default function SettingsPanel({ e, onTour }: { e: Engine; onTour: () => 
       <div>
         <h2>Other devices</h2>
         <div>
-          <div className="line"><Check on={remote.remote} onChange={e.setRemoteAccess} title="Off: only this Mac can open these controls. On: paired devices in your network can, too.">
+          <div className="line"><Check on={remote.remote} onChange={e.setRemoteAccess} title="Off: only this computer can open these controls. On: paired devices in your network can, too.">
             Allow control from paired devices in your network</Check></div>
-          {remote.remote && (remote.local === false ? <p className="dim">This device is paired with the Mac. New devices are paired on the Mac itself.</p> : <>
+          {remote.remote && (remote.local === false ? <p className="dim">This device is paired with the {computer(remote.platform)}. New devices are paired on the {computer(remote.platform)} itself.</p> : <>
             <p className="dim">Open this link on the other device to pair it. Devices without the link have no access.</p>
             {remote.urls.map((u) => <div key={u} className="line"><code>{u}</code><CopyBtn text={u} /></div>)}
             <div className="line"><ConfirmBtn look="small" label="Unpair all devices" title="The old links stop working. Every device has to be paired again." onConfirm={e.newPairingToken}>Unpair all devices</ConfirmBtn></div>
-            <p className="dim">The connection is not encrypted, so use it only in a network you trust. If macOS asks about incoming connections, click Allow.</p>
+            <p className="dim">The connection is not encrypted, so use it only in a network you trust. {linux ? `If a firewall is on, allow port ${remote.port}.` : 'If macOS asks about incoming connections, click Allow.'}</p>
           </>)}
         </div>
       </div>
@@ -92,7 +92,9 @@ export default function SettingsPanel({ e, onTour }: { e: Engine; onTour: () => 
         <div>
           <div className="line"><span>VSC {remote.version ?? ''}</span><Btn look="small" onClick={onTour}>Tour</Btn><Btn look="small" onClick={() => e.setShowSetup(true)}>Setup guide</Btn>
             <a href="/licenses.txt" target="_blank" rel="noreferrer">Licences</a><a href={SOURCE_URL} target="_blank" rel="noreferrer">Source code</a></div>
-          {inWindow && <p className="dim">Closing this window keeps the sound running; click VSC Engine in the Dock to get it back. ⌘Q quits VSC and gives your Mac its own output back.</p>}
+          {linux && remote.local !== false && <div className="line"><ConfirmBtn look="small" label="Quit VSC" title="Your computer plays on its own output again" onConfirm={quit}>Quit VSC</ConfirmBtn>
+            <span className="dim">{inWindow ? 'Closing this window keeps the sound running.' : 'Closing this page keeps the sound running.'}</span></div>}
+          {inWindow && !linux && <p className="dim">Closing this window keeps the sound running; click VSC Engine in the Dock to get it back. ⌘Q quits VSC and gives your Mac its own output back.</p>}
           <p className="dim">Free software under the GNU AGPL, version 3 or later, without any warranty.</p>
           <p className="dim">No ads, no account, no tracking. If VSC is useful to you, you can support its development.</p>
           <div className="line"><a className="btn small" href={SUPPORT_URL} target="_blank" rel="noreferrer">Support VSC on Ko-fi</a></div>

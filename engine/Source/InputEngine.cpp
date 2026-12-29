@@ -1,5 +1,5 @@
 #include "InputEngine.h"
-#include "CoreAudioUtil.h"
+#include "SystemAudio.h"
 #include "MessageThread.h"
 #include "Permissions.h"
 
@@ -9,8 +9,7 @@ InputEngine::InputEngine()
     // 2/3) so the processed input is DAW-recordable but not monitored by the
     // output path (which defaults to VSC 1/2). Persisted state overrides this.
     Router::Config c;
-    if (Router::kMaxOut > 3) { c.wire[0][2] = true; c.wire[1][3] = true; }
-    else                     { c.wire[0][0] = true; }
+    c.wire[0][2] = true; c.wire[1][3] = true;
     routerIn.setConfig (c);
 
     dm.addChangeListener (this);
@@ -83,10 +82,10 @@ juce::String InputEngine::openInput (juce::String inputUid)
 
     // Resolve the chosen physical input device and the virtual one.
     const auto micName  = devicelist::juceName (inputUid, true);
-    const auto loopName = devicelist::juceName (juce::String (coreaudio::loopbackUid()), false);
+    const auto loopName = devicelist::juceName (juce::String (systemaudio::loopbackUid()), false);
     if (micName.isEmpty() || loopName.isEmpty())
     {
-        status = micName.isEmpty() ? "This microphone is not connected." : "The virtual device \"VSC 16ch\" is missing.";
+        status = micName.isEmpty() ? "This microphone is not connected." : systemaudio::loopbackMissing();
         juce::Logger::writeToLog (status);
         return status;
     }
@@ -101,7 +100,7 @@ juce::String InputEngine::openInput (juce::String inputUid)
     // chosenInputName — so it must already be the mic's name, or the callback
     // would refuse to route (no processing, no meters).
     chosenInputName = micName;
-    physInChannels  = juce::jmax (1, coreaudio::channels (coreaudio::deviceForUid (inputUid.toStdString()), true));
+    physInChannels  = juce::jmax (1, systemaudio::channels (systemaudio::deviceForUid (inputUid.toStdString()), true));
     currentInputUid = inputUid;
 
     auto setup = dm.getAudioDeviceSetup();
@@ -202,8 +201,8 @@ void InputEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     for (int i = 0; i < wantIn; ++i) { mic[i] = inputChannelData[i]; nMic = i + 1; }
 
     // VSC destination channels (its 16 outputs; Router addresses up to kMaxOut).
-    const int busN = juce::jlimit (0, Router::kMaxOut, numOutputChannels);
-    float* vscOut[Router::kMaxOut] = {};
+    const int busN = juce::jlimit (0, kMaxOut, numOutputChannels);
+    float* vscOut[kMaxOut] = {};
     for (int o = 0; o < busN; ++o) vscOut[o] = outputChannelData[o];
 
     // mic -> input EQ (per input channel) -> plugin -> input mixer -> VSC out. EQ runs on a
@@ -240,7 +239,7 @@ void InputEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
         auto& m = inMeter[(size_t) i];
         m.store (juce::jmax (p, m.load (std::memory_order_relaxed) * decay), std::memory_order_relaxed);
     }
-    for (int o = 0; o < Router::kMaxOut; ++o)
+    for (int o = 0; o < kMaxOut; ++o)
     {
         const float p = (o < busN) ? peak (vscOut[o]) : 0.0f;
         auto& m = outMeter[(size_t) o];

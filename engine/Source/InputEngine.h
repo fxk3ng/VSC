@@ -30,6 +30,8 @@ class InputEngine : private juce::AudioIODeviceCallback,
                     private juce::ChangeListener
 {
 public:
+    static constexpr int kMaxOut = 8;                    // channels of VSC that the microphone can go to
+
     InputEngine();
     ~InputEngine() override;
 
@@ -64,12 +66,12 @@ public:
     std::vector<float> getSpectrumProc() { return analyzerProc.getMagnitudesDb(); }
 
     // Per-channel meters: physical input (pre-process) + VSC destination (post).
-    struct Meters { std::array<float, Router::kMaxIn> inputs; std::array<float, Router::kMaxOut> outputs; };
+    struct Meters { std::array<float, Router::kMaxIn> inputs; std::array<float, kMaxOut> outputs; };
     Meters getMeters() const
     {
         Meters m;
         for (int i = 0; i < Router::kMaxIn;  ++i) m.inputs[(size_t) i]  = inMeter[(size_t) i].load (std::memory_order_relaxed);
-        for (int o = 0; o < Router::kMaxOut; ++o) m.outputs[(size_t) o] = outMeter[(size_t) o].load (std::memory_order_relaxed);
+        for (int o = 0; o < kMaxOut; ++o) m.outputs[(size_t) o] = outMeter[(size_t) o].load (std::memory_order_relaxed);
         return m;
     }
 
@@ -87,7 +89,7 @@ private:
     juce::String openInput (juce::String inputUid);
     void publish();
 
-    juce::AudioDeviceManager dm;
+    devicelist::Manager dm;
     EqRack eqIn;
     PluginSlot plugin;                  // after the EQ: what corrects the microphone stays next to it
     Router routerIn;
@@ -107,7 +109,7 @@ private:
     double meterTau = PeakMeter::fallSeconds * 48000.0;   // meter fall time constant in samples
     std::atomic<bool> routingSafe { false };
     std::atomic<float> inMeter  [Router::kMaxIn]  {};
-    std::atomic<float> outMeter [Router::kMaxOut] {};
+    std::atomic<float> outMeter [kMaxOut] {};
 
     juce::String status { "input: off" };        // message thread
     mutable std::mutex stateMtx;

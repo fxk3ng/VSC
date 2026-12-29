@@ -40,6 +40,16 @@ test('pictures', async ({ page }) => {
   } finally { await s.close() }
 })
 
+test('pictures of a source with ten channels', async ({ page }) => {
+  const s = await stage(page, 'all')
+  try {
+    await page.goto(s.base); await mode(page, s, '2.0', 'loudspeakers')
+    await s.send('/api/source', { format: '5.1.4' }); await s.send('/api/routing', { inputs: Array.from({ length: 16 }, (_, i) => ({ gain: i < 10 ? [1, 1, 0.9, 0.6, 0.5, 0.5, 0.35, 0.35, 0.3, 0.3][i] : 1, phase: false })) })
+    await s.view('Routing'); await page.getByRole('region', { name: 'Mix' }).waitFor(); await page.waitForTimeout(3000)
+    await page.setViewportSize({ width: 1280, height: 1080 }); await page.mouse.move(2, 2); await page.waitForTimeout(500); await page.screenshot({ path: `${IMAGES}/formats.png` })
+  } finally { await s.close() }
+})
+
 test.describe('demo', () => {
   test.use({ viewport: { width: 1240, height: 820 }, deviceScaleFactor: 1 })
   test('demo', async ({ page }) => {

@@ -6,7 +6,7 @@ import type { Engine } from './useEngine'
 
 // Playing and recording sweeps: for a measurement, and to check a correction.
 
-// The last choice of microphone and grid, for the next measurement on this Mac.
+// The last choice of microphone and grid, for the next measurement on this computer.
 export type Prefs = { mic: string; micChannel: number; cal: { name: string; db: number[] } | null; cols: number; rows: number; step: number; level: number | null; auto: boolean }
 const DEFAULTS: Prefs = { mic: '', micChannel: 0, cal: null, cols: 3, rows: 3, step: 15, level: null, auto: false }
 const KEY = 'vsc.measure'

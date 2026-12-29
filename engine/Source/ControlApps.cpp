@@ -6,24 +6,21 @@
 #include "HttpGuard.h"
 #include "MediaControl.h"
 #include "NowPlaying.h"
+#include "Platform.h"
 #include <httplib.h>
 #include <set>
 
-// Browser as named by the extension -> start of its bundle ID.
+// Browser as named by the extension -> start of the bundle ID it has in the app mixer.
 static std::string browserBundle (const std::string& name)
 {
-    if (name == "firefox") return "org.mozilla.";           // the Developer Edition and Nightly differ
-    for (auto& b : browsersetup::known()) if (b.key == name) return b.bundleId;
+    for (auto& b : browsersetup::known()) if (b.key == name) return b.inMixer;
     return {};
 }
 
 //------------------------------------------------------------------------------
 // The browser plugin. It is copied out of the app into a folder that stays the same,
 // because Chrome loads it from there at every start.
-static juce::File bundledExtensions()
-{
-    return juce::File::getSpecialLocation (juce::File::currentApplicationFile).getChildFile ("Contents/Resources/extensions");
-}
+static juce::File bundledExtensions() { return platform::resource ("extensions"); }
 static juce::File pluginFolder (const ConfigStore& c, bool firefox)
 {
     return c.getFolder().getChildFile ("Browser plugin").getChildFile (firefox ? "VSC Tab Control for Firefox" : "VSC Tab Control");
@@ -173,7 +170,7 @@ std::string ControlServer::levelsJson()
 
 void ControlServer::addAppRoutes()
 {
-    // --- Per-application mixer (CoreAudio process taps) ---
+    // --- Per-application mixer ---
     server->Get ("/api/app-mixer", [this] (const httplib::Request&, httplib::Response& res)
     {
         auto& m = engine.getAppMixer();
@@ -227,7 +224,9 @@ void ControlServer::addAppRoutes()
         const auto png = engine.getAppMixer().getIcon ((uint32_t) std::strtoul (req.get_param_value ("id").c_str(), nullptr, 10));
         if (png.empty()) { res.status = 404; return; }
         res.set_header ("Cache-Control", "private, max-age=86400, immutable");
-        res.set_content (png, "image/png");
+        const bool svg = png.compare (0, 4, "\x89PNG") != 0;                                  // on Linux many icons are drawings
+        if (svg) res.set_header ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+        res.set_content (png, svg ? "image/svg+xml" : "image/png");
     });
 
     server->Post ("/api/app-mixer/gain", [this] (const httplib::Request& req, httplib::Response& res)
@@ -446,7 +445,7 @@ void ControlServer::addBrowserRoutes()
                     if (auto it = kv.second.roles.find (t.id); it != kv.second.roles.end())
                         o->setProperty ("role", it->second == Role::master ? "master" : it->second == Role::slave ? "slave" : "none");
                     const auto h = kv.second.heardAt.find (t.id);
-                    o->setProperty ("inUse", h != kv.second.heardAt.end() && now - h->second < ProcessTapManager::App::keepSeconds);
+                    o->setProperty ("inUse", h != kv.second.heardAt.end() && now - h->second < AppMixer::App::keepSeconds);
                     // A link, as for apps: the pictures of a few tabs are 50 KB and more.
                     o->setProperty ("icon", t.icon.rfind ("data:image/", 0) != 0 ? juce::String()
                                                 : "/api/browser/icon?browser=" + juce::String (kv.first) + "&id=" + juce::String (t.id)
@@ -544,7 +543,7 @@ void ControlServer::addBrowserRoutes()
     // {browser}: lays out the files and opens what the user needs for the last step.
     server->Post ("/api/browser/plugin/install", [this] (const httplib::Request& req, httplib::Response& res)
     {
-        if (! httpguard::isLoopbackAddress (req.remote_addr)) return refuse (res, 403, "Install the plugin on the Mac itself.");
+        if (! httpguard::isLoopbackAddress (req.remote_addr)) return refuse (res, 403, juce::String ("Install the plugin on the ") + platform::computer + " itself.");
         auto parsed = parseBody (req);
         auto* o = parsed.getDynamicObject();
         const auto key = o != nullptr ? o->getProperty ("browser").toString().toStdString() : std::string();
@@ -562,7 +561,7 @@ void ControlServer::addBrowserRoutes()
         {
             if (! copyPlugin (config, firefox)) return refuse (res, 500, "The plugin files could not be copied.");
             const auto folder = pluginFolder (config, firefox).getFullPathName().toStdString();
-            if (open) browsersetup::showInFinder (folder);
+            if (open) browsersetup::showInFileManager (folder);
             if (open && ! firefox) browsersetup::openIn (b->bundleId, "chrome://extensions");
         }
         reply (res, pluginToVar());

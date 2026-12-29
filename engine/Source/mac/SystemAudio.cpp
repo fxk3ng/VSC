@@ -1,5 +1,5 @@
-#include "CoreAudioUtil.h"
-
+#include "SystemAudio.h"
+#include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <unistd.h>
 
@@ -43,7 +43,7 @@ namespace
     }
 }
 
-namespace coreaudio
+namespace systemaudio
 {
     std::vector<AudioObjectID> devices()
     {
@@ -108,7 +108,11 @@ namespace coreaudio
         return best;
     }
 
-    void allowSleep()
+    const char* loopbackMissing() { return "The virtual device \"VSC 16ch\" is missing. Install the VSC audio driver, or BlackHole 16ch."; }
+    void setLoopbackChannels (const std::array<int, 16>&, bool) {}
+    std::string usualOutput() { return "BuiltInSpeakerDevice"; }        // it definitely has speakers
+
+    void begin()
     {
         AudioObjectPropertyAddress a { kAudioHardwarePropertySleepingIsAllowed, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
         UInt32 on = 1;

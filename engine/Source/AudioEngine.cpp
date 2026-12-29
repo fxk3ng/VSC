@@ -1,8 +1,10 @@
 #include "AudioEngine.h"
-#include "CoreAudioUtil.h"
+#include "SystemAudio.h"
 #include "MessageThread.h"
 #include "Permissions.h"
+#include "Platform.h"
 #include <algorithm>
+#include <cstring>
 #include <cmath>
 
 AudioEngine::AudioEngine()
@@ -40,6 +42,8 @@ AudioEngine::~AudioEngine()
     stop();
     deviceManager.removeChangeListener (this);
 }
+
+static juce::String str (const std::string& s) { return juce::String::fromUTF8 (s.c_str(), (int) s.size()); }
 
 // Empty if the virtual device may be read.
 static juce::String permissionProblem()
@@ -81,10 +85,10 @@ std::vector<devicelist::DeviceInfo> AudioEngine::listOutputs()
 juce::String AudioEngine::pickDefaultOutputUid()
 {
     auto outs = listOutputs();
-    // Prefer the built-in output (it definitely has speakers) so first run makes
-    // sound without the user having to pick a device.
+    // So that the first run makes sound without the user having to pick a device.
+    const auto usual = str (systemaudio::usualOutput());
     for (auto& d : outs)
-        if (d.uid.equalsIgnoreCase ("BuiltInSpeakerDevice"))
+        if (d.uid.equalsIgnoreCase (usual))
             return d.uid;
     // Else the first plain device; an aggregate only if there is nothing else.
     for (auto& d : outs)
@@ -96,14 +100,12 @@ juce::String AudioEngine::pickDefaultOutputUid()
 juce::String AudioEngine::start()
 {
     started = true;   // enables hot-plug handling
-    coreaudio::allowSleep();
-    const auto folder = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Application Support/VSC");
+    systemaudio::begin();
+    const auto folder = platform::settingsFolder();
     folder.createDirectory();
     const auto note = folder.getChildFile ("output-switched-on-quit").getFullPathName().toStdString();
     OutputGuard::restoreVirtualOutput (note);
-    outputGuard.start (juce::File::getSpecialLocation (juce::File::currentExecutableFile)
-                           .getSiblingFile ("vsc-output-guard").getFullPathName().toStdString(),
-                       coreaudio::loopbackUid(), note);
+    outputGuard.start (platform::outputGuard().getFullPathName().toStdString(), systemaudio::loopbackUid(), note);
     devicelist::removeOldAggregates();
     checkDevices();
     startTimer (1000);
@@ -172,12 +174,11 @@ void AudioEngine::updateMicBlock (const Router::Config* coming)
     std::lock_guard<std::mutex> lk (micBlockMtx);
     const auto now = router.getConfig();
     Router::OutputMask blocked {};
-    const auto signals = (size_t) directSignals.load();
     if (! micMonitoring.load())
         for (size_t ch = 0; ch < blocked.size(); ++ch)
             for (size_t o = 0; o < now.wire[ch].size(); ++o)
                 blocked[ch] = blocked[ch] || now.wire[ch][o] || (coming != nullptr && coming->wire[ch][o])
-                           || (o < signals && (now.direct[ch][o] || (coming != nullptr && coming->direct[ch][o])));
+                           || mixNow[ch][o] != 0.0f || mixBefore[ch][o] != 0.0f;
     input.getRouter().setBlocked (blocked);
 }
 
@@ -187,7 +188,7 @@ void AudioEngine::timerCallback()
     appWriter.keepRunning();
     input.checkDevice();
     // A howl needs a microphone that can hear the speakers.
-    feedbackGuard.setArmed (input.isActive() || coreaudio::microphoneInUseByOthers());
+    feedbackGuard.setArmed (input.isActive() || systemaudio::microphoneInUseByOthers());
 }
 
 // The input is ALWAYS the virtual device: if JUCE fell back to another one (the
@@ -208,7 +209,7 @@ void AudioEngine::checkDevices()
     const auto outs = listOutputs();
     const auto want = contains (outs, preferredUid)   ? preferredUid
                     : contains (outs, currentPhysUid) ? currentPhysUid : pickDefaultOutputUid();
-    const auto name = devicelist::juceName (juce::String (coreaudio::loopbackUid()), true);
+    const auto name = devicelist::juceName (str (systemaudio::loopbackUid()), true);
     const bool open = loopbackName.isNotEmpty() && name == loopbackName
                    && deviceManager.getCurrentAudioDevice() != nullptr
                    && deviceManager.getAudioDeviceSetup().inputDeviceName == loopbackName;
@@ -251,15 +252,28 @@ void AudioEngine::setOutputPlan (const OutputPatch::Plan& p)
     takePlan (p);
 }
 
-// Without an upmix, each channel of the virtual device leads to its own loudspeaker. The
-// microphone is kept from them before they are connected, and until they no longer are.
+// The microphone is kept from the channels before they are connected, and until they no longer are.
+void AudioEngine::setSourceMix (const SourceMix::Config& c, const std::array<int, Router::kMaxIn>& channels)
+{
+    {
+        const std::lock_guard<std::mutex> lk (micBlockMtx);
+        for (size_t i = 0; i < mixNow.size(); ++i) for (size_t o = 0; o < mixNow[i].size(); ++o) if (mixNow[i][o] != 0.0f) mixBefore[i][o] = 1.0f;
+        mixNow = c.on ? c.gain : SourceMix::Gains {};
+        mixed = c.on;
+        carried = channels;
+    }
+    updateMicBlock();
+    sourceMix.set (c);
+}
+
 void AudioEngine::takePlan (const OutputPatch::Plan& p)
 {
-    const bool direct = p.signals && ! p.upmix && p.layout != Upmix::two;
-    if (direct) { directSignals.store (Upmix::shape (p.layout, p.sub).count); updateMicBlock(); }
-    router.useDirect (direct);
+    std::array<int, Router::kMaxIn> channels;
+    bool named;
+    { const std::lock_guard<std::mutex> lk (micBlockMtx); channels = carried; named = mixed; mixBefore = {}; }
+    systemaudio::setLoopbackChannels (channels, named);
     outputPatch.set (p);
-    if (! direct) { directSignals.store (0); updateMicBlock(); }
+    updateMicBlock();
 }
 
 void AudioEngine::closeDevices()
@@ -292,9 +306,9 @@ juce::String AudioEngine::openOutput (juce::String uid, const OutputPatch::Plan*
     currentPhysOutChannels = 0;
     loopbackName = {};
 
-    const auto loopback = coreaudio::loopbackDevice();
-    if (loopback == kAudioObjectUnknown)
-        return fail ("The virtual device \"VSC 16ch\" is missing. Install the VSC audio driver, or BlackHole 16ch.");
+    const auto loopback = systemaudio::loopbackDevice();
+    if (loopback == systemaudio::noDevice)
+        return fail (systemaudio::loopbackMissing());
     const bool adjustable = ClockLock::prepare (loopback);
 
     if (deviceManager.getAvailableDeviceTypes().isEmpty())
@@ -302,7 +316,7 @@ juce::String AudioEngine::openOutput (juce::String uid, const OutputPatch::Plan*
     for (auto* type : deviceManager.getAvailableDeviceTypes())
         type->scanForDevices();
 
-    const auto inName  = devicelist::juceName (juce::String (coreaudio::uid (loopback)), true);
+    const auto inName  = devicelist::juceName (str (systemaudio::uid (loopback)), true);
     const auto outName = uid.isNotEmpty() ? devicelist::juceName (uid, false) : juce::String();
     if (uid.isNotEmpty() && outName.isEmpty()) return fail ("This output is not connected.");
 
@@ -319,8 +333,8 @@ juce::String AudioEngine::openOutput (juce::String uid, const OutputPatch::Plan*
 
     // audioDeviceAboutToStart runs inside setAudioDeviceSetup and needs both.
     loopbackName = inName;
-    const auto device = coreaudio::deviceForUid (uid.toStdString());
-    if (uid.isNotEmpty()) currentPhysOutChannels = juce::jmax (1, coreaudio::channels (device, false));
+    const auto device = systemaudio::deviceForUid (uid.toStdString());
+    if (uid.isNotEmpty()) currentPhysOutChannels = juce::jmax (1, systemaudio::channels (device, false));
     if (plan != nullptr)       takePlan (*plan);
     else if (chooseOutputPlan) takePlan (chooseOutputPlan (uid));
 
@@ -413,6 +427,7 @@ void AudioEngine::prepareAll (double sr, int blockSize)
     analyzerIn.prepare (sr);       analyzerIn.start();
     monitor.prepare (sr);
     outputPatch.prepare (sr);
+    sourceMix.prepare (sr);
     upmix.prepare (sr);
     bass.prepare (sr);
     signalPatch.prepare (sr);
@@ -439,12 +454,14 @@ void AudioEngine::runTestSignal()
     routingSafe = true;
     juce::Random random (1);
     auto some = [&random] (float level) { return level * (random.nextFloat() - 0.5f); };
+    const bool all = std::strcmp (std::getenv ("VSC_TEST_SIGNAL"), "all") == 0;        // in every channel something of its own
     for (auto next = std::chrono::steady_clock::now(); ! stopTestSignal; next += std::chrono::microseconds (5333))
     {
         for (int n = 0; n < block; ++n)
         {
             const float same = some (0.3f);
             in[0][(size_t) n] = same + some (0.1f); in[1][(size_t) n] = same + some (0.1f); in[2][(size_t) n] = some (0.03f);
+            if (all) for (auto& c : in) c[(size_t) n] = some (0.1f);
         }
         audioDeviceIOCallbackWithContext (i, 16, o, juce::jmin (most, currentPhysOutChannels.load()), block, {});
         std::this_thread::sleep_until (next);
@@ -511,10 +528,11 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     const auto& plan = outputPatch.playing();
     const bool began = outputPatch.began();
     if (began) noise.skip();                                                 // its channels were those of the plan before
+    if (began) sourceMix.start (plan);
     if (began && plan.signals) { upmix.start (plan.layout, plan.sub); bass.start(); signalPatch.start (plan); }
     if (plan.signals && numSamples > (int) front[0].size()) busN = 0;       // more than the device said: cannot happen, but must not crash
 
-    // Route: VSC 16 in -> N out (per-in/out gain + phase, wire sum, master).
+    // Route: VSC 16 in -> N out (per-in/out gain + phase, wire sum or the mix of the source, master).
     // During a measurement the sweep takes the place of all that. Mono, dim, mute
     // and the howling protection (which would take the sweep for a howl) stay out
     // of its way; its level is limited instead. So does the plugin: what is measured
@@ -530,8 +548,16 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     if (measuring) { measure.render (whole ? signals : outBus, whole ? shape.count : busN, numSamples, &context); plugin.skip(); upmix.skip(); noise.skip(); }
     else
     {
-        const int frontN = ! bussed ? busN : plan.layout == Upmix::two ? 2 : shape.count;
-        router.process (vscIn, numVscIn, frontBus, frontN, numSamples, bussed);
+        const int frontN = bussed ? shape.count : busN;
+        const bool mixes = sourceMix.isOn();
+        float level = 1.0f;
+        if (mixes)
+        {
+            sourceMix.listen (vscIn, numVscIn, numSamples);
+            level = sourceMix.level (router.pullInputs(), plan.upmix ? upmix.getGrowth() : 1.0f);
+        }
+        router.process (vscIn, numVscIn, frontBus, frontN, numSamples, bussed, mixes ? &sourceMix.gains() : nullptr, level,
+                        bussed && plan.layout == Upmix::two ? 2 : Router::kMaxOut);          // 2.1 has wires for left and right only
         plugin.process (frontBus, frontN, numSamples);
         if (! bussed) noise.process (outBus, busN, numSamples);
         if (bussed)
@@ -539,7 +565,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
             monitor.foldFront (frontBus, numSamples);
             if (plan.upmix) upmix.process (frontBus, frontN, signals, frontN, numSamples);
             else for (int c = 0; c < shape.count; ++c)
-                if (signals[c] != nullptr) { if (c < frontN) std::copy (frontBus[c], frontBus[c] + numSamples, signals[c]); else std::fill (signals[c], signals[c] + numSamples, 0.0f); }
+                if (signals[c] != nullptr) std::copy (frontBus[c], frontBus[c] + numSamples, signals[c]);
         }
     }
     float peaks[Router::kMaxOut] = {};
@@ -549,7 +575,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
         signalPatch.process (signals, shape.count, outBus, busN, numSamples);
         if (! measuring) noise.process (outBus, busN, numSamples);
         router.finish (outBus, busN, numSamples);
-        for (int c = 0; c < shape.count; ++c) if (signals[c] != nullptr) peaks[c] = peak (signals[c]);
+        for (int c = 0; c < shape.count; ++c)
+            if (signals[c] != nullptr) peaks[c] = juce::jmax (peak (signals[c]), plan.upmix && ! measuring ? upmix.getAlone (c) : 0.0f);
     }
     const bool useEq = ! measuring || measure.isThroughEq();
     measure.end();

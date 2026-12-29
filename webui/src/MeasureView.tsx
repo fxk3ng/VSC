@@ -7,6 +7,7 @@ import { ROOM } from './placement'
 import Recording from './Recording'
 import { Btn, ConfirmBtn } from './ui'
 import type { Engine } from './useEngine'
+import { isLinux } from './system'
 
 // Measuring loudspeakers with a microphone, with or without the assistant, and
 // the list of what was measured. The engine plays and records (engine/Source/
@@ -51,7 +52,7 @@ export default function MeasureView({ e }: { e: Engine }) {
   return (<>
     <div className="tools">
       <h2>Your measurements</h2><span className="grow" />
-      <Btn onClick={() => file.current?.click()} title="A .vscm file, for example from another Mac">Import a file</Btn>
+      <Btn onClick={() => file.current?.click()} title="A .vscm file, for example from another computer">Import a file</Btn>
       <Btn onClick={begin} title="Without the assistant, straight to the positions">New measurement</Btn>
       <Btn className="go" disabled={e.numChannels < 2} onClick={() => lib.setGuide({ step: lib.stands[here]?.trials.length ? 2 : 0 })} title={e.numChannels < 2 ? 'It needs two loudspeakers' : 'Finds good places for your loudspeakers and your seat, then takes you through the measurement'}>Setup assistant</Btn>
       <input ref={file} type="file" hidden accept=".vscm" aria-label="Measurement file" onChange={(x) => { const f = x.target.files?.[0]; x.target.value = ''; if (f) lib.importFile(f) }} />
@@ -67,11 +68,11 @@ export default function MeasureView({ e }: { e: Engine }) {
             <Btn disabled={!i.info.places.length || e.switching} onClick={() => use(i.name)} title="Correct loudspeaker and room with it. Each can also have its own, in EQ">Use</Btn>
             <Btn onClick={() => setName(i.name)} title="Look at it, rename it, or measure more positions">Open</Btn>
             <Btn disabled={!i.info.places.length} onClick={() => setRoom(i.name)} title="How long the room goes on sounding, and which furniture helps">Furniture</Btn>
-            {local && <Btn look="plain" onClick={() => lib.show(i.name)} title="To copy or back up the file">Show in Finder</Btn>}
+            {local && <Btn look="plain" onClick={() => lib.show(i.name)} title="To copy or back up the file">{isLinux(e.remote.platform) ? 'Show file' : 'Show in Finder'}</Btn>}
             <ConfirmBtn look="plain" label={`Delete ${i.name}`} onConfirm={() => lib.remove(i.name)}>Delete</ConfirmBtn>
           </div>
         </div>))}
     </section>
-    <p className="hint">Each measurement is one file, with the recordings and your settings for it. Copy it to use it on another Mac. A correction in use stays when its measurement is deleted.</p>
+    <p className="hint">Each measurement is one file, with the recordings and your settings for it. Copy it to use it on another computer. A correction in use stays when its measurement is deleted.</p>
   </>)
 }

@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=VSC
+GenericName=Sound Control
+Comment=EQ, room correction, upmix and a volume for each app, for all sound of the computer
+Exec=vsc
+Icon=vsc
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;
+Keywords=equalizer;volume;mixer;loudspeakers;headphones;surround;
+StartupWMClass=VSC Engine
+SingleMainWindow=true
+Actions=quit;
+
+[Desktop Action quit]
+Name=Quit VSC
+Exec=vsc --quit

@@ -2,10 +2,14 @@
 
 | Part | Folder | What it is | Licence |
 |---|---|---|---|
-| Driver | `driver/` | BlackHole 0.7.1 with other names, sound device "VSC 16ch" (see [driver/README.md](../driver/README.md)). No processing | GPL-3.0 |
+| Driver | `driver/` | Only on macOS: BlackHole 0.7.1 with other names, sound device "VSC 16ch" (see [driver/README.md](../driver/README.md)). No processing | GPL-3.0 |
 | Engine | `engine/` | JUCE 8 app: sound processing, app volumes, control server on port 8777 | AGPL-3.0 |
 | Web UI | `webui/` | React, TypeScript, Vite. Copied into the app | AGPL-3.0 |
 | Extensions | `chrome-extension/`, `firefox-extension/` | Volume and transport per browser tab | AGPL-3.0 |
+
+VSC runs on macOS and Linux. The engine is one program for both; what each system does in its own way is in `engine/Source/mac/` and
+`engine/Source/linux/`, behind the same headers (`SystemAudio.h`, `DeviceList.h`, `AppMixerCore.h`, `NowPlaying.h`, `MediaControl.h`, `BrowserSetup.h`, `AudioUnits.h`, `Platform.h`).
+The web UI asks which one it is (`webui/src/system.ts`). More about Linux [below](#linux).
 
 ## Signal flow
 
@@ -22,20 +26,28 @@
 ```
 
 There are three modes, `headphones`, `loudspeakers` (2.0 / 2.1) and `multichannel`. Headphones and plain 2.0 take the path in the drawing. With a subwoofer
-or in multichannel: VSC in → `Router::process` (faders and wires of the sources; without the upmix a fixed 1:1 matrix, `direct`) → plugin → `Upmix` or nothing →
+or in multichannel: VSC in → `Router::process` (faders of the sources, and their wires or `SourceMix`) → plugin → `Upmix` or nothing →
 `BassManager` → `SignalPatch` → `Router::finish` (faders of the outputs, master) → EQ → room EQ.
 
-- **Signals** have fixed places: L R C Sub Ls Rs, then Lb Rb or Tl Tr, with a gap for what is not there. That is also the order in which films play into VSC 16ch.
+- **Signals** have fixed places: L R C Sub Ls Rs, then Lb Rb, Lw Rw, Tl Tr, Tml Tmr, Tbl Tbr as far as there are any, with a gap for a missing centre or subwoofer. That is also the usual order of the channels in VSC 16ch.
+- **What the source is** (`Formats`, `SourceMix`, `ControlSource.cpp`): `formats::channels` has the formats and the orders of their channels, `formats::mix` the usual mix of one set of loudspeakers to another, in fixed steps for whole pairs: single ones become pairs, then top,
+  wide, back and side, centre, LFE. Keep these steps the same for all formats, without rules for single channels and without filters. `SourceMix` replaces the wires of the router by gains; `ControlServer::planFor` always makes one except for *Automatic* in stereo and with the upmix, where the wires count. For
+  headphones and 2.0 the mix goes to left and right and from there where the first two rows of the wires lead.
+- **Same loudness** (`SourceMix`): the K-weighted covariance C of all channels over 3 s; the gain is √(Σ wᵢ Cᵢᵢ / Σ cₒ hₒᵀ C hₒ), w and c the weights of BS.1770, h the mix to loudspeaker o. The faders are in w and h, so they count at once. It is exactly 1 if both are the same. In the first 0.4 s of sound it still assumes in part that no two
+  channels have anything in common. With the upmix behind it, left and right are multiplied by what that makes of their power (`Upmix::getGrowth`), and `Settings::before` keeps the upmix from doing it again. Everything is measured, no metadata.
+- With a format, `Upmix::Settings::given` says which loudspeakers get something from the source, and `Upmix::makes` what is left to make: whole groups only (centre, surround, top, wide).
 - `BassManager` is the crossover: Linkwitz-Riley of 4th order, a frequency for each signal, all bass into the signal Sub. LFE is 10 dB louder and ends at 120 Hz. With the
   upmix the centre goes there 3 dB louder, because it was taken from left and right.
 - `SignalPatch` brings the signals to the channels of the output: level, phase, 1/√n for a signal on n outputs, +3 dB if the upmix is on, at most two outputs are used and the centre is not on
   one alone (`Config::lift`). Each output waits (farthest distance − its own) / 343 m/s, a subwoofer also its own delay (at most 80 ms).
-- **As loud as stereo** (`Upmix::Settings::even`): `weigh()` averages six K-weighted sums over input x, centre c and ambience a (their powers and what each two have in common), `balance()` puts the settings into
-  |x - Cc - Ta|² + 2C²c² + the ambience elsewhere, and the gain is the root of input over output. So a moved slider needs no time to settle. It must know what shares a loudspeaker (`dry`, `centreInFront`) and what
+- **The upmix leaves the front alone**: left and right are the input less the centre, and never less the ambience; the surround is added. The top is a late, quiet copy of the input and gets nothing of
+  the ambience. Both are on purpose, and so are the plain averages without any estimate of how loud centre and ambience are by themselves. Keep it like that; whoever wants to change it asks the maintainer first.
+- **As loud as stereo** (`Upmix::Settings::even`): `weigh()` averages K-weighted sums over input x, centre c and ambience a (their powers and what each two have in common) and the top, `balance()` puts the settings into
+  |x - Cc + Da|² + 2C²c² + the ambience elsewhere + the top, and the gain is the root of input over output. D is not 0 only above 100 %, where surrounds share a loudspeaker with the front. So a moved slider needs no time to settle. It must know what shares a loudspeaker (`dry`, `centreInFront`) and what
   `SignalPatch` adds (`lift`), and stands still during a solo (`hold`). `GET /api/speakers` has `even`, and `evenDb` while it is in use.
 - `OutputPatch::Plan` lists the channels of the device that are used, up to 16, the pair for left and right first; EQ, room EQ, output faders, `outputs` of the meters and `channels` of a measurement
   are in this order. `ControlServer::wiredFor` decides what goes where, `planFor` makes the plan and tells the upmix which surround signals share an output with the front (`Settings::dry`,
-  `joined`): those play without delay and phase, or the output would be a comb filter. New wires glide; only another list, layout or `split` (a subwoofer is connected) goes through the fade of `OutputPatch`.
+  `joined`): those add nothing there up to 100 %, and above that they play without delay and phase, or the output would be a comb filter. Their meters show what they would play (`Upmix::getAlone`). New wires glide; only another list, layout or `split` (a subwoofer is connected) goes through the fade of `OutputPatch`.
 - An output without such a setup still has at most eight channels (`numOutputs`).
 - A measurement goes past all of it, one channel after the other. The check goes through all of it, one signal after the other.
 
@@ -64,7 +76,7 @@ thread, and keeps their settings in `plugins.json`. A sweep skips the plugin. Tw
 - `plugin-starting.txt` in the settings folder names a plugin while it starts and 30 seconds longer. If it is there at the next start, VSC ended
   in between, and that plugin is left out until the user tries again.
 
-Whatever loads plugins must export no symbols (`-no_exported_symbols`). Many plugins contain JUCE, too, and macOS would merge its symbols
+Whatever loads plugins must export no symbols (`-no_exported_symbols`, on Linux `--exclude-libs,ALL`). Many plugins contain JUCE, too, and macOS would merge its symbols
 with ours; that crashed in the tests.
 
 Measurements are one file each (`engine/Source/MeasurementStore.h` describes the format). The engine only checks the
@@ -92,7 +104,7 @@ VSC's input, where a DAW captures them. By default the mic is injected onto **VS
 
 ## Build
 
-You need CMake 3.22, Node 20 or newer, and Xcode (the full app, for the driver).
+On a Mac you need CMake 3.22, Node 20 or newer, and Xcode (the full app, for the driver).
 
 ```sh
 scripts/build_engine.sh       # web UI and engine for this Mac
@@ -101,7 +113,18 @@ scripts/install_driver.sh     # installs that driver; asks for your password, so
 scripts/build_release.sh      # everything for a release, into release/
 ```
 
-The first engine build downloads JUCE and cpp-httplib and applies `engine/patches/`.
+On Linux you need CMake, Ninja, a C++17 compiler, Node, and the packages named at the top of `scripts/build_linux.sh`:
+
+```sh
+(cd webui && npm ci && npm run build)
+cmake -S engine -B engine/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build engine/build
+engine/build/VSCEngine_artefacts/Release/vsc-engine      # runs from there
+scripts/build_linux.sh                                   # .deb, .rpm and .tar.gz, into release/
+```
+
+The packages run on systems that are as new as the one they were built on, or newer. So those of a release are built in a clean Debian 12, for each processor.
+
+The first engine build downloads JUCE and cpp-httplib and applies the patch in `engine/patches/` for this system.
 
 After changing a dependency, run `scripts/collect_licenses.sh`. The version number is in `engine/CMakeLists.txt`,
 `webui/package.json` and both `manifest.json` files. The driver has its own in `scripts/build_driver.sh`; raise it whenever the driver
@@ -119,6 +142,8 @@ node browser-extension-test.mjs                # browser extensions, logic
 node browser-extension-live-test.mjs           # and in the real Firefox and Chromium, silently, 30 s
 ```
 
+The app icon is drawn in `packaging/icon/icon.mjs`; `node packaging/icon/make.mjs` makes all files from it, for every system and size.
+
 The pictures and the demo in the README come from the real engine in its test mode, with made-up apps, devices and measurements.
 After a change that is visible there (needs `ffmpeg`, takes a minute): `cd webui && npx playwright test -c pictures`
 
@@ -129,12 +154,28 @@ With a running engine: `npm run dev`.
 
 The app itself has switches for tests: `VSC_TEST_NO_AUDIO=1` opens no device and changes no system setting,
 `VSC_TEST_OUTPUTS` names a file with made-up outputs (`uid|channels`), `VSC_TEST_SIGNAL=1` runs the whole chain with a made-up signal,
-`VSC_TEST_PORT` sets the port, `CFFIXED_USER_HOME` gives it a settings folder of its own, and
+`VSC_TEST_PORT` sets the port, `CFFIXED_USER_HOME` (on Linux `HOME`) gives it a settings folder of its own, and
 `VSC_TEST_PLUGINS` is searched for plugins instead of the folders of the system (and of the Audio Units only those by Apple are listed). Never
 put a real `com.apple.quarantine` on a test plugin, macOS then asks the user about it; `VSC_TEST_QUARANTINE` names another mark. The tests build a plugin that can crash and hang on purpose
 (`engine/tests/plugin/`); it is not part of a release.
 
-## Things to know
+## Linux
+
+There is no driver. The engine talks to PipeWire (0.3.65 or newer, with WirePlumber) and makes "VSC 16ch" itself: a sink that leads nowhere, whose outputs the engine listens to. It is gone when the engine is,
+however that ends, and the session manager brings the apps back to the output they had.
+
+- `Graph.*` is the one connection for everything that is not sound: devices, apps, wires, the default output, the volumes of apps. `Filter.h` is a node with inputs and outputs, asked for sound in every cycle.
+  `SoundDevice.cpp` makes an audio device for JUCE of it. All of them share one clock, so there is no `ClockLock` here.
+- **Channels.** With headphones, 2.0, 2.1 and the upmix the device has left, right and 14 channels without a name; PipeWire folds a film to stereo. In multichannel without the upmix the channels have the names of the
+  loudspeakers that are there. PipeWire cannot rename channels, so a new device takes the place of the old one, under the same name (`Graph::makeDevice`).
+- **The device asks for the same cycle as the engine** (`Graph::setCycle`). Else the apps have a longer one for the moment in which the engine opens another output, and one that uses PipeWire directly is sometimes never asked for
+  sound again afterwards (6 of 24 changes with `pw-play` 1.0.5, with it 0 of 170). For the same reason a level meter lets go of an app before its connection changes (`Graph::letGo`).
+- **Volumes of apps** are the soft volumes of their streams, on top of what the app and the system have set. PipeWire goes on reporting them when they no longer count, which is after every change of the other ones. So they are set
+  again after each change that is not the answer to our own (`applyGain`). `vsc-output-guard` takes them back if the engine crashes.
+- **WebKitGTK** shows the window. It is loaded while VSC runs; without it, or without a display, the controls are at http://localhost:8777. It is in a process of its own. The patch for JUCE finds it by the names that every system has, and ends that process if VSC crashes.
+- To see what is connected: `pw-link -l`, `pw-top`, `wpctl status`. In a virtual machine short cycles drop out without VSC, too: look with `cyclictest`.
+
+## Things to know on macOS
 
 - **Never force-quit an engine that hangs while it opens a device.** Once, all sound input of the Mac was
   stuck afterwards until `sudo killall coreaudiod`.
@@ -161,7 +202,9 @@ and permissions survive updates.
 1. Raise the version (see Build), and write what is new into `CHANGELOG.md`. If the interface changed, make new pictures (see Test).
 2. `scripts/publish_github.sh "VSC 1.2.0"` prepares the public commit, then `git push github github:main`.
 3. Clone the public repository somewhere else and run `scripts/build_release.sh` there. So the installer comes from exactly the source that everybody sees.
-4. `gh release create v1.2.0 --draft` with the files in `release/`, look at it, and publish it.
+4. The same with `scripts/build_linux.sh` in a clean Debian 12, once on ARM and once on x86-64 (on an Apple chip in a virtual machine with Rosetta). Install the packages on the
+   oldest and the newest system that they are for: Debian 12 has PipeWire 0.3.65, and the interface looks a little different in older versions of WebKitGTK.
+5. `gh release create v1.2.0 --draft` with the files in `release/`, look at it, and publish it.
 
 ## Web UI
 
@@ -202,7 +245,8 @@ Everything is mirrored per side (`…` / `…/in` = output / input).
 |---|---|
 | `GET/POST /api/eq` · `/api/eq/in` | Rack `{global, channels[], numChannels}` (+ `bypass` on GET). With `on` in a POST the switch is set too, without it the switch stays |
 | `POST /api/eq/bypass` · `/api/eq/in/bypass` | Bypass `{on}`. Kept for each output, not in presets |
-| `GET/POST /api/speakers` | Setup of the open output in its mode: `{mode, upmix, layout: "2", "3", "4", "5", "7" or "5+2", sub, centre, surround, crossover, solo, speakers: [{role, wires: [channels], level, phase, distance, cut, placed}], subs: [{channel, level, delay, phase, back}]}`. `cut`: Hz, 0 full range, −1 the common crossover. `back` is only a note for the interface. POST any part; `speakers` and `subs` may name just the ones that change; `wires: {role: [channels]}`, or `null` for what fits the output. Answers also `outputs`, `delayMs`, `shared` (too few channels), `custom` (wired by hand), `bus` (the signals in the order of Routing) and `outs` (`[{channel, plays}]`, the channels in the order of EQ); both are empty for headphones and plain 2.0 |
+| `GET/POST /api/speakers` | Setup of the open output in its mode: `{mode, upmix, layout: "2", "3", "4", "5", "7", "5+2", "5+4", "7+2", "7+4", "9+4" or "9+6" (around you + above), sub, centre, surround, crossover, solo, speakers: [{role, wires: [channels], level, phase, distance, cut, placed}], subs: [{channel, level, delay, phase, back}]}`. `cut`: Hz, 0 full range, −1 the common crossover. `back` is only a note for the interface. POST any part; `speakers` and `subs` may name just the ones that change; `wires: {role: [channels]}`, or `null` for what fits the output. Answers also `outputs`, `delayMs`, `shared` (too few channels), `custom` (wired by hand), `bus` (the signals in the order of Routing) and `outs` (`[{channel, plays}]`, the channels in the order of EQ); both are empty for headphones and plain 2.0 |
+| `GET/POST /api/source` | What the apps play: `{format, order, channels: [16 roles or null], even}`, the mix in use as `mix: [[dB or null]]`, channels × `to`, what differs from the usual one in `own: {"Ls>L": dB or null}`, `mixes` (else the wires count), `made` by the upmix, `evenDb`, and to choose from `formats` and `orders`. POST any of `{format: "5.1.4" or "auto"}`, `{order: "smpte", "film", "dts" or "wav"}`, `{channel: {index, role}}` (swaps), `{channels}`, `{even}`, `{level: {from, to, db}}` with `null` for off or `"usual"`, `{mix: {…} or null}` |
 | `POST /api/speakers/noise` | A short noise from one loudspeaker, `{role, channel}`; the channel is for one of several subwoofers. Through wires, faders and EQ; in plain 2.0 `L` and `R` through the matrix. 409 if it is off or not connected |
 | `POST /api/listening` | `{mode: "headphones", "loudspeakers" or "multichannel", device, channel}` |
 | `GET/POST /api/routing` · `/api/routing/in` | Mixer matrix, per-strip gain/phase, master. A POST can have only a part; `null` in a list leaves that one as it is |
@@ -217,7 +261,7 @@ Everything is mirrored per side (`…` / `…/in` = output / input).
 | `GET /api/setup` | State for the setup guide (`{device, microphone, selected, status}`) |
 | `GET /api/spectrum` · `/api/spectrum/in` | Spectra: output `{in,outMono,outL,outR}`, input `{in,proc}` |
 | `GET /api/meters` · `/api/meters/in` | Peak meters of `inputs` and `outputs`, and `signals` of the upmix (before their faders) |
-| `GET/POST /api/presets`, `/api/presets/{save,load,delete}` | Named presets (EQ + routing, both sides). `load` with `only: "eq"` sets nothing but the EQ of the output; loading always switches it on |
+| `GET/POST /api/presets`, `/api/presets/{save,load,delete}` | Named presets (EQ + routing, both sides, and the input format; one without a format sets Automatic). `load` with `only: "eq"` sets nothing but the EQ of the output; loading always switches it on |
 | `GET /api/measurements` | `{items: [{name, info}], curves, rooms}`: stored measurements without the recordings, the user's target curves, and the rooms of the assistant |
 | `GET/POST /api/measurements/file?name=` | A whole file (`application/octet-stream`). A name that exists is refused without `&replace=1` |
 | `GET /api/measure` · `POST /api/measure/start` | State of a measurement; start one with `{mic, channel, seconds, levelDb}`. With `then` (a second channel) both sweeps are in one recording, the second one `thenAt` seconds later. `channels: [...]` (places in `outs`) for any number, or `signals: [roles]` through crossover, wires and EQ; `starts` says when each begins |

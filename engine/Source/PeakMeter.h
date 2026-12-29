@@ -6,7 +6,11 @@
 #include <ctime>
 
 // Seconds on a clock that only moves forward. Safe on the audio thread.
+#if __APPLE__
 inline double meterClock() noexcept { return (double) clock_gettime_nsec_np (CLOCK_UPTIME_RAW) * 1e-9; }
+#else
+inline double meterClock() noexcept { timespec t {}; clock_gettime (CLOCK_MONOTONIC, &t); return (double) t.tv_sec + 1e-9 * (double) t.tv_nsec; }
+#endif
 
 // A peak meter rises at once and falls by 58 dB a second. The fall depends on time only,
 // not on the buffer size or on how often somebody looks, so a reader that comes by 25

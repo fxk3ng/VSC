@@ -28,7 +28,7 @@ export function Measurements({ e, items: some = e.lib.items, current, changed, o
     </ul>
     <div className="line">
       <Btn onClick={() => e.setView('measure')}>{items.length ? 'Measure again or manage' : 'Measure your loudspeakers'}</Btn>
-      <Btn onClick={() => file.current?.click()} title="A .vscm file, for example from another Mac">Import a file</Btn>
+      <Btn onClick={() => file.current?.click()} title="A .vscm file, for example from another computer">Import a file</Btn>
       <input ref={file} type="file" hidden accept=".vscm" aria-label="Measurement file" onChange={(x) => { const f = x.target.files?.[0]; x.target.value = ''; if (f) e.lib.importFile(f).then((n) => { if (n) onUse(n) }) }} />
       {current && current.info.output !== here && <span className="warn">This was measured with another output.</span>}
     </div>

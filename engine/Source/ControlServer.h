@@ -12,8 +12,9 @@
 #include <juce_core/juce_core.h>
 #include "PeakMeter.h"
 #include "AudioEngine.h"
-#include "ProcessTapManager.h"
+#include "AppMixer.h"
 #include "ConfigStore.h"
+#include "Formats.h"
 #include "MeasurementStore.h"
 
 namespace httplib { class Server; }
@@ -37,6 +38,7 @@ public:
     bool isListening() const { return listening.load(); }
     void retryIfNotListening();                // message thread; at most every 3 s
     juce::String getLocalUrl() const { return "http://localhost:" + juce::String (port); }
+    std::function<void (bool show)> onWindow;  // else quit. Asked for on this computer; on a thread of the server
 
 private:
     bool buildAndListen();                 // (re)create the server, register routes, bind on the current address
@@ -50,15 +52,16 @@ private:
     void addSceneRoutes();
     void addSettingsRoutes();
     void addSpeakerRoutes();
+    void addSourceRoutes();
     void addMeasureRoutes();
     void addSyncRoutes();
     juce::String changesJson();            // a mark for each part of the settings: what differs has changed
     void countChange (const std::string& path);
-    struct { std::atomic<int> sound { 0 }, mic { 0 }, routing { 0 }, routingIn { 0 }, monitor { 0 }, settings { 0 }; } counted;
+    struct { std::atomic<int> sound { 0 }, mic { 0 }, routing { 0 }, routingIn { 0 }, monitor { 0 }, settings { 0 }, source { 0 }; } counted;
     void stopListening();                  // stop the listen thread + close the socket (keeps config)
     const char* bindAddress() const { return remoteAccess ? "0.0.0.0" : "127.0.0.1"; }
     static juce::String lanIPv4();         // first non-loopback IPv4, or empty
-    void saveDucking (const ProcessTapManager::DuckSettings& d);   // merge into settings.json
+    void saveDucking (const AppMixer::DuckSettings& d);   // merge into settings.json
     void updateSettings (const std::function<void (juce::DynamicObject&)>& change);   // read-modify-write
     void newPairingToken();                    // create + store; unpairs every device
     void persistState();                       // schedule a save of state + current device profile
@@ -129,6 +132,27 @@ private:
     OutputPatch::Plan planFor (const juce::String& uid);                // also hands the settings to upmix, crossover and wires
     void applyPlan (const juce::String& uid);
     juce::var speakersToVar();
+
+    // What the apps play into VSC: a format in some order of channels, or nothing said (format -1).
+    // Then the wires of Routing lead from the channels to the loudspeakers, and without the upmix in
+    // multichannel films play as they are. See ControlSource.cpp.
+    struct Source
+    {
+        int format = -1;
+        formats::Channels channels {};
+        bool even = true;                                               // as loud as on loudspeakers of its own
+        using Levels = std::map<std::pair<int, int>, float>;            // {of the source, loudspeaker}: dB
+        std::map<juce::String, Levels> own;                             // set by hand, by mixKey(). What is not in it is as usual
+        bool isSaid() const { return format >= 0; }
+    } source;
+    struct Played { bool on = false; formats::Channels channels {}; formats::Roles to = 0; formats::Mix usual {}, mix {}; };
+    juce::String mixKey (const SpeakerSetup&) const;                    // whose mix it is: the format and the loudspeakers
+    Played playedFor (const SpeakerSetup&, int mode, bool plain);       // plain: only left and right
+    bool isPlain (const SpeakerSetup&, int mode, int outputs) const;
+    juce::var sourceToVar (bool forPreset = false) const;               // as it is kept. A preset has only the mixes of its own format
+    void applySource (const juce::var&);                                // nothing in it: nothing said. Mixes of other formats stay
+    juce::var sourceForPage();
+    juce::String changeSource (const juce::var& body);                  // returns an error or ""
     juce::String changeSpeakers (const juce::var& body);                // returns an error or ""
     void loadSpeakers (const juce::var& all, bool old);
     void saveSpeakers();

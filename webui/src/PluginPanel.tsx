@@ -3,6 +3,7 @@ import { Card } from './Chain'
 import { Btn, CopyBtn } from './ui'
 import type { Engine } from './useEngine'
 import type { ChainId } from './usePlugins'
+import { computer, isLinux, UNDO_KEY } from './system'
 
 // A plugin (VST3 or Audio Unit) on the way of the sound: which one, and what it does to the timing.
 
@@ -37,8 +38,8 @@ export default function PluginPanel({ e, chain }: { e: Engine; chain: ChainId })
       <h2>{s.name || 'No plugin'}</h2>{s.maker && <span className="dim">{s.maker}</span>}
       <div className="acts">
         <Btn look="plain" disabled={!s.id || !!starting} onClick={() => act.use(chain, '', '')} title="Takes the plugin out. Its settings are kept">Remove plugin</Btn>
-        <Btn disabled={!s.undo || !!starting} onClick={() => act.undo(chain)} title={s.undo ? (s.undo.id ? `Bring back ${s.undo.name}, with its settings (⌘Z)` : 'Take the plugin out again (⌘Z)') : 'Nothing to undo. What you change in the window of the plugin stays'}>Undo</Btn>
-        <Btn look={s.loaded ? 'go' : ''} disabled={!s.loaded || !!starting} onClick={() => act.window(chain)} title={s.loaded ? 'The controls of the plugin, in a window of its own' : 'Choose a plugin first'}>{e.remote.local === false ? 'Open window on the Mac' : 'Open window'}</Btn>
+        <Btn disabled={!s.undo || !!starting} onClick={() => act.undo(chain)} title={s.undo ? (s.undo.id ? `Bring back ${s.undo.name}, with its settings (${UNDO_KEY})` : `Take the plugin out again (${UNDO_KEY})`) : 'Nothing to undo. What you change in the window of the plugin stays'}>Undo</Btn>
+        <Btn look={s.loaded ? 'go' : ''} disabled={!s.loaded || !!starting} onClick={() => act.window(chain)} title={s.loaded ? 'The controls of the plugin, in a window of its own' : 'Choose a plugin first'}>{e.remote.local === false ? `Open window on the ${computer(e.remote.platform)}` : 'Open window'}</Btn>
       </div>
     </div>
     {s.problem && <div className="note" role="status">{s.problem}{' '}
@@ -74,7 +75,8 @@ export default function PluginPanel({ e, chain }: { e: Engine; chain: ChainId })
           {found.instruments > 0 && <p>{found.instruments} instrument{found.instruments === 1 ? '' : 's'}: they make sound instead of changing it.</p>}
           {found.twice > 0 && <p>{found.twice} Audio Unit{found.twice === 1 ? '' : 's'} that you also have as VST3.</p>}
           {layouts > 0 && <p>{layouts} version{layouts === 1 ? '' : 's'} for other numbers of channels, such as mono to stereo.</p>}
-          <p>Other plugins are found if they are VST3 or Audio Units, in the folder Library/Audio/Plug-Ins of this Mac or of your home. Older VST2 plugins (.vst) cannot be used.</p>
+          {isLinux(e.remote.platform) ? <p>Other plugins are found if they are VST3, in the folder .vst3 of your home or in /usr/lib/vst3. LV2 and VST2 plugins cannot be used.</p>
+            : <p>Other plugins are found if they are VST3 or Audio Units, in the folder Library/Audio/Plug-Ins of this Mac or of your home. Older VST2 plugins (.vst) cannot be used.</p>}
         </details>}
       </div>
     </section>

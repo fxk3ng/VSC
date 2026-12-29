@@ -4,13 +4,15 @@
 usage: server_integration.py <VSC Engine binary> <quit_app binary> [<VSC Test Effect.vst3>]
 
 No audio device, tap or system setting is touched, and the app gets a settings
-folder of its own (CFFIXED_USER_HOME), so the user's settings are never read or
+folder of its own (CFFIXED_USER_HOME, on Linux HOME), so the user's settings are never read or
 written. Every block below is a bug that existed before 1.0.
 """
-import array, glob, http.client, json, math, os, shutil, socket, stat, subprocess, sys, tempfile, threading, time, urllib.parse
+import array, glob, http.client, json, math, os, re, shutil, socket, stat, subprocess, sys, tempfile, threading, time, urllib.parse
 
 APP, QUIT = sys.argv[1], sys.argv[2]
 EFFECT = sys.argv[3] if len(sys.argv) > 3 else None
+MAC = sys.platform == 'darwin'
+SETTINGS = '/Library/Application Support/VSC' if MAC else '/.config/VSC'
 ROOT = tempfile.mkdtemp(prefix='vsc-test-')
 failures = 0
 STARTED = []
@@ -30,7 +32,7 @@ class Engine:
         self.env = env or {}
         s = socket.socket(); s.bind(('127.0.0.1', 0)); self.port = s.getsockname()[1]; s.close()
         self.home = os.path.join(ROOT, name)
-        self.dir = self.home + '/Library/Application Support/VSC'
+        self.dir = self.home + SETTINGS
         os.makedirs(self.dir + '/presets', exist_ok=True)
         for k, v in (files or {}).items():
             with open(f'{self.dir}/{k}', 'w') as f: f.write(v)
@@ -38,7 +40,8 @@ class Engine:
         self.launch(expect_up)
 
     def launch(self, expect_up=True):
-        env = {**os.environ, 'CFFIXED_USER_HOME': self.home, 'VSC_TEST_NO_AUDIO': '1', 'VSC_TEST_PORT': str(self.port)}
+        env = {**os.environ, 'CFFIXED_USER_HOME' if MAC else 'HOME': self.home, 'VSC_TEST_NO_AUDIO': '1', 'VSC_TEST_PORT': str(self.port)}
+        env.pop('XDG_CONFIG_HOME', None)
         if getattr(self, 'outputs', None): env['VSC_TEST_OUTPUTS'] = self.outputs
         with STARTS:
             self.p = subprocess.Popen([APP], env={**env, **self.env}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -72,7 +75,9 @@ class Engine:
         try: self.p.wait(t); return self.p.returncode == 0
         except subprocess.TimeoutExpired:
             out = f'/tmp/vsc-hang-{self.p.pid}.txt'
-            subprocess.run(['/usr/bin/sample', str(self.p.pid), '1', '-file', out], capture_output=True)
+            if MAC: subprocess.run(['/usr/bin/sample', str(self.p.pid), '1', '-file', out], capture_output=True)
+            else:
+                with open(out, 'w') as f: subprocess.run(['gdb', '-p', str(self.p.pid), '-batch', '-ex', 'thread apply all bt'], stdout=f, stderr=f)
             print('note  hung, stacks are in ' + out); self.p.kill(); self.p.wait(); return False
 
 
@@ -142,6 +147,18 @@ def test_requests():
     check(e.quit(), 'quits cleanly')
 
 
+# What the page reads: an object each time, not a text with one inside.
+def test_answers_are_objects():
+    e = Engine('answers'); here = os.path.dirname(os.path.abspath(__file__)) + '/../Source'; asked = 0
+    for p in sorted({p for f in glob.glob(here + '/Control*.cpp') for p in re.findall(r'server->Get \("(/api/[^"]+)"', open(f).read())}):
+        s, d, h = e.rq('GET', p)
+        if s != 200 or 'json' not in h.get('Content-Type', ''): continue             # needs a question, or is a picture
+        asked += 1; r = json.loads(d); check(isinstance(r, dict), f'{p} answers with an object', repr(r)[:80])
+    check(asked > 25, 'and that is most of them', asked)
+    r = json.loads(e.rq('GET', '/api/audio-settings')[1]); check(isinstance(r, dict) and {'sampleRate', 'bufferSize', 'sampleRates', 'bufferSizes'} <= set(r), 'sample rate and buffer size are in there', r)
+    s, d, _ = e.rq('POST', '/api/audio-settings', {'sampleRate': 48000}); check(isinstance(json.loads(d), dict) and e.p.poll() is None, 'also after a change, or an error', (s, d[:80])); e.quit()
+
+
 def test_changes():
     """Several pages at once: each finds out what the others changed, and which part of the settings it is."""
     e = Engine('changes', files={'presets/Old.json': json.dumps({'global': [BAND], 'channels': []})})
@@ -149,6 +166,9 @@ def test_changes():
     def differs(what, path, body, *parts):
         was = marks(); st = e.rq('POST', path, body)[0]; now = marks(); got = {k for k in now if now[k] != was[k]}
         check(st == 200 and set(parts) == got, f'{what} marks {", ".join(parts) or "nothing"}', (st, got))
+    for _ in range(200):                                  # the search for plugins at the start is a change, too
+        if not json.loads(e.rq('GET', '/api/plugins')[1])['searching']: break
+        time.sleep(.05)
     a = marks(); check(a == marks() and len(a) >= 15, 'the marks stay the same while nothing changes', a)
     differs('a filter', '/api/eq', {'global': [BAND], 'channels': [], 'label': 'X'}, 'sound', 'output')      # the name of the correction is shown with the output
     # Changed and back again, between two looks of a page: that is no earlier state, or the page that changed it goes on showing its own.
@@ -273,7 +293,8 @@ def test_microphone_is_not_heard():
     lst = ROOT + '/outputs-mic'; open(lst, 'w').write('big|12')
     e = Engine('mic-more', outputs=lst); e.rq('POST', '/api/output-device', {'uid': 'big'}); e.rq('POST', '/api/listening', {'mode': 'multichannel'})
     check(mon()['blocked'] == played, 'the upmix takes only left and right', mon())
-    e.rq('POST', '/api/speakers', {'upmix': False}); check(mon()['blocked'] == [True] * 8, 'without it no channel of the microphone is open that a loudspeaker plays', mon())
+    e.rq('POST', '/api/speakers', {'upmix': False}); check(mon()['blocked'] == [i != 3 for i in range(8)], 'without it no channel of the microphone is open that a loudspeaker plays', mon())
+    e.rq('POST', '/api/speakers', {'sub': True}); check(mon()['blocked'] == [True] * 8, 'nor with a subwoofer', mon())
     e.rq('POST', '/api/listening', {'mode': 'loudspeakers'}); check(mon()['blocked'] == played, 'until that ends', mon()); e.quit()
 
 
@@ -424,6 +445,74 @@ def test_output_channels():
     check(e.quit(), 'and quits')
 
 
+def test_source_formats():
+    """A source with more channels than there are loudspeakers, with fewer, and in another order. Every channel plays noise of its own."""
+    lst = ROOT + '/outputs-source'
+    with open(lst, 'w') as f: f.write('\n'.join(['mac', 'big|16', 'six|6']))
+    old = {'eq': {'global': [], 'channels': []}, 'routing': {'matrix': [[(i, o) in ((0, 0), (1, 1)) for o in range(8)] for i in range(16)]}}      # from before 1.4
+    e = Engine('source', {'presets/old.json': json.dumps(old)}, outputs=lst, env={'VSC_TEST_SIGNAL': 'all'})
+    def get(p='/api/source'): return json.loads(e.rq('GET', p)[1])
+    def post(b, p='/api/source'): s, d, _ = e.rq('POST', p, b); return s, json.loads(d)
+    def only(*on): e.rq('POST', '/api/routing', {'inputs': [{'gain': 1.0 if not on or i in on else 0.0, 'phase': False} for i in range(16)]})
+    def heard(want, of='outputs', t=8):                                      # dB against one channel as it is, for those that play. Waits until it is right: the meters fall slowly
+        time.sleep(.3); end = time.time() + t
+        while True:
+            m = [20 * math.log10(max(1e-6, x) / .05) for x in get('/api/meters')[of]]
+            near = {i: round(x, 1) for i, x in enumerate(m) if x > -40}
+            if near.keys() == want.keys() and all(abs(near[i] - want[i]) < .7 for i in want): return True, near
+            if time.time() > end: return False, near
+            time.sleep(.05)
+    def plays(what, want, **kw): ok, m = heard(want, **kw); check(ok, what, (want, m))
+    roles = lambda d: ' '.join(c or '-' for c in d['channels']).rstrip(' -')
+
+    d = get(); check(d['format'] == 'auto' and not d['mixes'] and roles(d) == 'L R' and d['orders'] == {} and len(d['formats']) == 20 and d['made'] == [], 'nothing is said about the source at first', d)
+    only(4); plays('then the third channel and above stay out of headphones', {})
+    s, d = post({'format': '5.1.4'})
+    check(s == 200 and roles(d) == 'L R C Sub Ls Rs Tl Tr Tbl Tbr' and d['order'] == 'smpte' and list(d['orders']) == ['smpte', 'film', 'dts'] and d['orders']['film'] == 'L C R Ls Rs Sub Tl Tr Tbl Tbr'.split() and d['to'] == ['L', 'R'] and d['even'], '5.1.4 in the usual order', d)
+    check(d['mix'][:10] == [[0, None], [None, 0], [-3.01, -3.01], [None, None], [-3.01, None], [None, -3.01], [-3.01, None], [None, -3.01], [-3.01, None], [None, -3.01]] and d['mix'][10:] == [[None, None]] * 6, 'as it goes to two', d['mix'])
+    # Alone, a surround counts 1.5 dB more in BS.1770 than a loudspeaker in front, the LFE does not count.
+    plays('the surround on the left, as loud as on its own loudspeaker', {0: 1.5}); check(abs(get()['evenDb'] - 4.51) < .06, 'and what that takes', get()['evenDb'])
+    only(2); plays('the centre on both', {0: -3, 1: -3}); only(9); plays('the back of the top on the right', {1: 0}); only(3); plays('no LFE', {})
+    post({'even': False}); only(4); plays('without the same loudness, 3 dB less', {0: -3}); check('evenDb' not in get(), 'and nothing is added'); post({'even': True})
+    s, d = post({'order': 'film'}); check(roles(d) == 'L C R Ls Rs Sub Tl Tr Tbl Tbr' and d['order'] == 'film', 'the order of films', d); only(3); plays('which the mix follows', {0: 1.5})
+    s, d = post({'channel': {'index': 0, 'role': 'Ls'}}); check(roles(d).split()[:4] == ['Ls', 'C', 'R', 'L'] and d['order'] == 'own', 'a channel gets another role, and the two swap', d)
+    s, d = post({'order': 'smpte'}); only(4)
+    s, d = post({'level': {'from': 'Ls', 'to': 'L', 'db': -9}}); check(s == 200 and d['mix'][4] == [-9, None] and d['own'] == {'Ls>L': -9}, 'a level of its own in the mix', d['own'])
+    s, d = post({'level': {'from': 'Ls', 'to': 'R', 'db': 0}}); post({'even': False}); plays('and a wire of its own', {0: -9, 1: 0}); post({'even': True})
+    s, d = post({'level': {'from': 'Tl', 'to': 'L', 'db': None}}); check(d['mix'][6] == [None, None] and d['own'] == {'Ls>L': -9, 'Ls>R': 0, 'Tl>L': None}, 'one that is off', d['own'])
+    s, d = post({'level': {'from': 'Tl', 'to': 'L', 'db': 'usual'}}); check(d['mix'][6] == [-3.01, None] and 'Tl>L' not in d['own'], 'and as usual again', d['own']); s, d = post({'level': {'from': 'Tl', 'to': 'L', 'db': None}})
+    bad = [{'format': '4.2'}, {'order': 'mine'}, {'channel': {'index': 16, 'role': 'L'}}, {'channel': {'index': 0, 'role': 'X'}}, {'level': {'from': 'Ls', 'to': 'Tc', 'db': 0}}, {'level': {'from': 'Ls', 'to': 'L', 'db': 'much'}}, {'mix': {'Ls': 0}}, {'channels': ['L']}]
+    check(all(post(b)[0] == 400 for b in bad) and {**get(), 'evenDb': 0} == {**d, 'evenDb': 0}, 'nonsense changes nothing', [post(b)[0] for b in bad])
+    check(post({'format': 'auto', 'place': 'elsewhere|x'})[1]['format'] == '5.1.4', 'nor does something from before another output was chosen')
+
+    # Kept with a preset, after a restart, and one mix for each kind of loudspeakers.
+    e.rq('POST', '/api/presets/save', {'name': 'mine'}); s, d = post({'mix': None}); check(d['own'] == {} and d['mix'][4] == [-3.01, None], 'the usual mix again', d['own'])
+    post({'format': 'auto'}); e.rq('POST', '/api/presets/load', {'name': 'mine'}); d = get(); check(d['format'] == '5.1.4' and d['own'] == {'Ls>L': -9, 'Ls>R': 0, 'Tl>L': None}, 'a preset has the format and its mix', d['own'])
+    e.rq('POST', '/api/presets/load', {'name': 'old'}); check(get()['format'] == 'auto', 'one from before knows none, so it sounds as it did'); post({'format': '5.1.4'}); post({'channel': {'index': 1, 'role': 'C'}}); time.sleep(.2)
+    e.quit(); e.launch(); d = get(); check(roles(d).split()[:3] == ['L', 'C', 'R'] and d['own'] == {'Ls>L': -9, 'Ls>R': 0, 'Tl>L': None} and d['order'] == 'own', 'all of it is there after a restart', d); post({'order': 'smpte'}); post({'mix': None})
+    # What the wires of Routing do with left and right, they do with the mix.
+    r = json.loads(e.rq('GET', '/api/routing')[1]); kept = json.loads(json.dumps(r['matrix'])); r['matrix'][0][:2], r['matrix'][1][:2] = [False, True], [True, False]; e.rq('POST', '/api/routing', {'matrix': r['matrix']}); only(4); plays('left and right swapped', {1: 1.5}); e.rq('POST', '/api/routing', {'matrix': kept})
+    blocked = json.loads(e.rq('GET', '/api/mic-monitor')[1])['blocked']; check(blocked == [i != 3 for i in range(8)], 'the microphone stays out of all channels that are mixed', blocked)
+
+    # More than two loudspeakers. Without the upmix: only the mix.
+    e.rq('POST', '/api/output-device', {'uid': 'big'}); e.rq('POST', '/api/listening', {'mode': 'multichannel'}); e.rq('POST', '/api/speakers', {'upmix': False, 'layout': '5', 'sub': True, 'speakers': [{'role': r, 'cut': 0} for r in 'L R C Ls Rs Lb Rb Tl Tr Tbl Tbr'.split()]})      # no crossover: it would change the peaks of noise
+    d = get(); check(d['to'] == ['L', 'R', 'C', 'Sub', 'Ls', 'Rs'] and d['mix'][8] == [None] * 4 + [-3.01, None] and d['mix'][6] == [-3.01] + [None] * 5 and d['mix'][3][3] == 0 and d['made'] == [], '5.1.4 to 5.1', d['mix'])
+    only(8); plays('the back of the top on the surround', {4: -1.5}); only(6); plays('the front of it in front', {0: 0}); only(2); plays('the centre as it is', {2: 0})
+    e.rq('POST', '/api/speakers', {'layout': '5+4'}); s = get('/api/speakers'); check(s['layout'] == '5+4' and s['bus'] == ['L', 'R', 'C', 'Sub', 'Ls', 'Rs', 'Tl', 'Tr', 'Tbl', 'Tbr'] and s['outputs'] == 16 and not s['shared'], '5.1.4 loudspeakers', s['bus'])
+    only(8); plays('5.1.4 to 5.1.4 is as it was', {8: 0}); check(get()['evenDb'] == 0, 'nothing is added then', get()['evenDb'])
+    e.rq('POST', '/api/speakers', {'layout': '9+6'}); d = get(); check(len(d['to']) == 16, '9.1.6 has all 16 channels', d['to'])
+    # With it: what is missing is made, the rest is left alone.
+    e.rq('POST', '/api/speakers', {'layout': '5+4', 'upmix': True}); s, d = post({'format': '5.1'}); check(d['made'] == ['Tl', 'Tr', 'Tbl', 'Tbr'] and d['mix'][4][4] == 0, 'from 5.1 to 5.1.4: the upmix makes the top', d['made'])
+    only(); time.sleep(1); m = get('/api/meters')['signals']; check(all(x > .002 for x in m[:10]) and max(m[10:]) == 0, 'every loudspeaker has something to play', m)
+    s, d = post({'format': '2.0'}); check(d['made'] == ['C', 'Ls', 'Rs', 'Tl', 'Tr', 'Tbl', 'Tbr'], 'from stereo: all but left and right', d['made'])
+    s, d = post({'format': '5.1.4'}); check(d['made'] == [] and get('/api/speakers')['upmix'] is True, 'from 5.1.4 there is nothing to make', d)
+    s = post({'even': False}, '/api/speakers')[1]; check(s['even'] is False and get()['even'] is False, 'the same switch in Loudspeakers', s['even']); post({'even': True})
+    e.rq('POST', '/api/speakers', {'layout': '7'}); s, d = post({'format': '5.1'}); check(d['mix'][4][4] == -3.01 and d['mix'][4][6] == -3.01, 'with the upmix, the surround of 5.1 plays from the back, too', d['mix'][4])
+    for f in ('1.0', 'LCRS', '6.1', '7.1.4', '9.1.6', 'Auro 13.1'):
+        for l in ('3', '7+4'): e.rq('POST', '/api/speakers', {'layout': l}); s, d = post({'format': f}); check(s == 200 and d['format'] == f, f'{f} to {l}', d)
+    post({'format': 'auto'}); e.rq('POST', '/api/speakers', {'layout': '5', 'upmix': False}); only(4); plays('nothing said: as before, a film plays as it is', {4: 0}); e.quit()
+
+
 def test_room_stage():
     """A second stage for the room: belongs to the loudspeakers, not to a preset."""
     lst = ROOT + '/outputs3'
@@ -530,7 +619,7 @@ def test_ducking_roles():
     check(sync([tab(1), tab(2, True), tab(3)]) == {2: 1}, 'nor does a silent one')
     duck(triggers=[], enabled=False)
     check(sync([tab(1, True), tab(2, True), tab(3)]) == {2: 1}, 'nor with ducking switched off')
-    duck(triggers=[], exempt=['com.google.Chrome'])
+    duck(triggers=[], exempt=['com.google.Chrome' if MAC else 'google-chrome'])
     check(sync([tab(1, True), tab(2, True), tab(3)]) == {2: 1}, 'a tab follows its browser unless it has its own role')
     role(2, 'slave')
     check(sync([tab(1, True), tab(2, True), tab(3)]) == {2: .1}, 'and its own role comes first')
@@ -652,7 +741,7 @@ def test_quit_during_switch():
 def test_port_taken():
     k = socket.socket(); k.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); k.bind(('127.0.0.1', 0)); k.listen()
     e = Engine.__new__(Engine); e.port = k.getsockname()[1]
-    e.home = ROOT + '/port'; e.dir = e.home + '/Library/Application Support/VSC'; os.makedirs(e.dir)
+    e.home = ROOT + '/port'; e.dir = e.home + SETTINGS; os.makedirs(e.dir)
     e.launch(expect_up=False); time.sleep(2)
     check(e.p.poll() is None, 'keeps running when the port is taken')
     k.close()
@@ -802,9 +891,10 @@ def test_multichannel():
     check(routing()['numOutputs'] == 6 and json.loads(e.rq('GET', '/api/eq')[1])['numChannels'] == 2, 'the routing leads to the signals, the EQ is for the outputs')
     post({'surround': 1, 'sub': True}); ok = lambda m: m[2] > m[0] + 3 and min(m[:6]) > -60 and max(m[6:]) < -100; m = meters(ok, of='signals'); check(ok(m), 'every signal can be seen, also on two channels', m)
 
-    # In the loudspeaker of the front the surround plays what was taken from there, elsewhere delayed and 4.8 dB louder.
-    post({'sub': False}); together = meters(lambda m: m[4] > -60, of='signals')[4]; post({'wires': {'L': [2], 'C': [2], 'Ls': [1], 'Rs': [1]}})
-    ok = lambda m: 3 <= m[4] - together <= 7; m = meters(ok, of='signals'); check(ok(m), 'the surround knows whether it shares a loudspeaker with the front', (together, m)); post({'wires': None, 'sub': True})
+    # In the loudspeaker of the front the surround adds nothing (see above: as loud as before), elsewhere it is heard. Its meter shows it in both.
+    post({'sub': False}); together = meters(lambda m: m[4] > -60, of='signals')[4]; post({'wires': {'L': [2], 'R': [2], 'C': [2], 'Ls': [1], 'Rs': [1]}})
+    ok = lambda m: m[0] > -60; m = meters(ok); seen = meters(lambda m: abs(m[4] - together) <= 1, of='signals')[4]
+    check(ok(m) and abs(seen - together) <= 1, 'the surround is heard where the front does not play, and its meter stays', (m, together, seen)); post({'wires': None, 'sub': True})
 
     # Wires, also with two channels.
     fits = to(get()); s, d = post({'wires': {'Sub': [2]}}); check(to(d) == {**fits, 'Sub': 2}, 'a subwoofer on the right', to(d))
@@ -916,9 +1006,11 @@ def test_plugins():
     folder = os.path.join(ROOT, 'vst3'); os.makedirs(folder + '/Maker')
     def copy(name, mark=None, to=folder):
         shutil.copytree(EFFECT, f'{to}/{name}.vst3', symlinks=True)
+        if not MAC:                                       # there the program inside has the name of the bundle
+            so, = glob.glob(f'{to}/{name}.vst3/Contents/*-linux/*.so'); os.rename(so, os.path.join(os.path.dirname(so), name + '.so'))
         if mark: os.makedirs(f'{to}/{name}.vst3/Contents/Resources', exist_ok=True); open(f'{to}/{name}.vst3/Contents/Resources/{mark}', 'w').close()
     copy('Good', to=folder + '/Maker'); copy('Crashes', 'crash'); copy('Hangs', 'hang'); os.makedirs(folder + '/Empty.vst3/Contents')
-    copy('Waits', 'hang'); subprocess.run(['xattr', '-w', 'vsc.test', '1', folder + '/Waits.vst3'])
+    if MAC: copy('Waits', 'hang'); subprocess.run(['xattr', '-w', 'vsc.test', '1', folder + '/Waits.vst3'])
     outs = os.path.join(ROOT, 'plug-outs.txt'); open(outs, 'w').write('a\nb\n')
     e = Engine('plugins', outputs=outs, env={'VSC_TEST_PLUGINS': folder, 'VSC_TEST_CHECK_SECONDS': '3', 'VSC_TEST_QUARANTINE': 'vsc.test'})
     def get(p=''): return json.loads(e.rq('GET', '/api/plugins' + p)[1])
@@ -932,13 +1024,14 @@ def test_plugins():
     check(not get()['searched'] and get()['playback']['id'] == '', 'nothing is searched or loaded by itself', get())
     post('search', {}); check(until(lambda s: s['searched'] and not s['searching'], 40), 'the search ends, whatever the plugins do', get())
     f = get('/found'); why = {p['name']: p['problem'] for p in f['problems']}
-    subprocess.run(['xattr', '-d', 'vsc.test', folder + '/Waits.vst3']); os.remove(folder + '/Waits.vst3/Contents/Resources/hang')
-    post('search', {}); check(until(lambda s: not s['searching']) and 'Waits' not in [p['name'] for p in get('/found')['problems']], 'and looks again by itself when it is free', get('/found')['problems']); shutil.rmtree(folder + '/Waits.vst3')
+    if MAC:
+        subprocess.run(['xattr', '-d', 'vsc.test', folder + '/Waits.vst3']); os.remove(folder + '/Waits.vst3/Contents/Resources/hang')
+        post('search', {}); check(until(lambda s: not s['searching']) and 'Waits' not in [p['name'] for p in get('/found')['problems']], 'and looks again by itself when it is free', get('/found')['problems']); shutil.rmtree(folder + '/Waits.vst3')
     vst = [p for p in f['plugins'] if p['format'] == 'VST3']; units = {p['name']: p['id'] for p in f['plugins'] if p['format'] == 'Audio Unit' and p['maker'] == 'Apple'}
     check([p['name'] for p in vst] == ['VSC Test Effect'], 'a plugin in a folder of its maker is found', f)
-    check({'AUDelay', 'AUGraphicEQ', 'AUPeakLimiter'} <= set(units) and f['instruments'] > 0, 'and the Audio Units that come with the Mac', list(units))
+    if MAC: check({'AUDelay', 'AUGraphicEQ', 'AUPeakLimiter'} <= set(units) and f['instruments'] > 0, 'and the Audio Units that come with the Mac', list(units))
     check('crashed' in why.get('Crashes', '') and 'did not answer' in why.get('Hangs', '') and 'Empty' in why, 'what crashes, hangs or is none is named, with the reason', why)
-    check('xattr -dr com.apple.quarantine' in why.get('Waits', ''), 'for a downloaded one that macOS holds back it says what to do', why)
+    if MAC: check('xattr -dr com.apple.quarantine' in why.get('Waits', ''), 'for a downloaded one that macOS holds back it says what to do', why)
     fx = vst[0]['id']
     check(post('use', {'chain': 'playback', 'id': fx}, headers={'Origin': 'https://evil.example'})[0] == 403, 'a website cannot load a plugin')
     for bad in ('no such one', folder + '/Crashes.vst3', '/etc/passwd'):
@@ -946,7 +1039,8 @@ def test_plugins():
     check(post('use', {'chain': 'elsewhere', 'id': fx})[0] == 400, 'nor in a chain that does not exist')
     s, b = post('use', {'chain': 'playback', 'id': fx}); check(s == 200 and b['playback']['loaded'] and b['playback']['on'] and b['playback']['maker'] == 'VSC', 'it runs in the playback', b)
     s, b = post('use', {'chain': 'recording', 'id': fx}); check(s == 200 and b['recording']['loaded'], 'and at the same time in the recording', b)
-    check(post('window', {'chain': 'playback'})[1]['playback']['window'] and not post('window', {'chain': 'playback', 'show': False})[1]['playback']['window'], 'its window opens and closes')
+    if MAC or 'DISPLAY' in os.environ: check(post('window', {'chain': 'playback'})[1]['playback']['window'] and not post('window', {'chain': 'playback', 'show': False})[1]['playback']['window'], 'its window opens and closes')
+    else: s, b = post('window', {'chain': 'playback'}); check(s == 400 and 'screen' in b['error'], 'its window needs a screen, and VSC says so', b)
     b = post('use', {'chain': 'playback', 'id': ''})[1]['playback']; check(not b['loaded'] and b['undo']['name'] == 'VSC Test Effect', 'taken out', b)
     b = post('undo', {'chain': 'playback'})[1]['playback']; check(b['loaded'] and b['on'] and 'undo' not in b, 'and back with undo', b)
     post('switch', {'chain': 'playback', 'on': False}); post('use', {'chain': 'playback', 'id': ''})
@@ -982,17 +1076,18 @@ def test_plugins():
     check(s == 400 and 'crashed' in b['error'] and not b['playback']['loaded'], 'a plugin that crashes when it runs is found out before it gets in', b)
     os.remove(other + '/Late.vst3/Contents/Resources/crash-when-run'); os.utime(other + '/Late.vst3/Contents')
     s, b = post('use', {'chain': 'playback', 'id': fx}); check(s == 200 and b['playback']['loaded'], 'and is used once there is a better version', b)
-    s, b = post('use', {'chain': 'recording', 'id': units['AUGraphicEQ']}); check(s == 200 and b['recording']['loaded'] and b['recording']['maker'] == 'Apple', 'an Audio Unit runs', b)
-    check(post('window', {'chain': 'recording'})[1]['recording']['window'], 'with its window')
+    if MAC:
+        s, b = post('use', {'chain': 'recording', 'id': units['AUGraphicEQ']}); check(s == 200 and b['recording']['loaded'] and b['recording']['maker'] == 'Apple', 'an Audio Unit runs', b)
+        check(post('window', {'chain': 'recording'})[1]['recording']['window'], 'with its window')
     shutil.rmtree(other + '/Late.vst3'); e.quit(); e.launch()
-    check(until(lambda s: s['recording']['loaded']) and get()['recording']['name'] == 'AUGraphicEQ', 'and is back after a restart', get())
+    if MAC: check(until(lambda s: s['recording']['loaded']) and get()['recording']['name'] == 'AUGraphicEQ', 'and is back after a restart', get())
     check(os.path.getsize(e.dir + '/plugins-found.json') < 20000, 'the hundreds that were never used are not written down', os.path.getsize(e.dir + '/plugins-found.json'))
     check(until(lambda s: 'not installed' in s['playback']['problem']) and get()['playback']['name'] == 'VSC Test Effect', 'a plugin that is gone is named', get())
     copy('Hangs', 'hang', other); post('search', {}); time.sleep(.5); t = time.time()
     check(e.quit() and time.time() - t < 3, 'and quits while a plugin hangs in the search', time.time() - t)
 
 
-TESTS = [test_requests, test_measuring, test_measurements_are_files, test_changes, test_pairing, test_storage, test_microphone_is_not_heard, test_headphones_and_loudspeakers, test_output_channels, test_multichannel, test_room_stage, test_presets_and_switches, test_plugins, test_ducking_roles, test_tab_levels, test_browser_plugin, test_quit_during_switch, test_quit_after_server_restart, test_many_connections, test_port_taken]
+TESTS = [test_requests, test_answers_are_objects, test_measuring, test_measurements_are_files, test_changes, test_pairing, test_storage, test_microphone_is_not_heard, test_headphones_and_loudspeakers, test_output_channels, test_multichannel, test_source_formats, test_room_stage, test_presets_and_switches, test_plugins, test_ducking_roles, test_tab_levels, test_browser_plugin, test_quit_during_switch, test_quit_after_server_restart, test_many_connections, test_port_taken]
 
 
 TESTS = [t for t in TESTS if os.environ.get('VSC_TEST_ONLY', '') in t.__name__]             # to look into one of them

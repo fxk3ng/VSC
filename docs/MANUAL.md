@@ -6,13 +6,15 @@ How to use VSC, and how it calculates. Installing it is in the [README](../READM
 - [Plugins](#plugins)
 - [Loudspeakers and subwoofers](#loudspeakers-and-subwoofers)
 - [All lines at once](#all-lines-at-once)
+- [Input formats](#input-formats)
 - [Upmix](#upmix)
 - [Measuring loudspeakers](#measuring-loudspeakers)
+- [On Linux](#on-linux)
 - [If something is wrong](#if-something-is-wrong)
 
 ## Use
 
-Open **VSC Engine**. The same controls are also at <http://localhost:8777> in any browser on this Mac. New here? **Settings > About > Tour** shows you around.
+Open **VSC Engine**. The same controls are also at <http://localhost:8777> in any browser on this computer. What is different on Linux is [below](#on-linux). New here? **Settings > About > Tour** shows you around.
 
 | Where | What you can do |
 |---|---|
@@ -41,7 +43,7 @@ Keyboard:
 
 | Where | Keys |
 |---|---|
-| Everywhere | **⌘Z** undoes, **B** switches the open part of the chain off and on |
+| Everywhere | **⌘Z** (**Ctrl+Z**) undoes, **B** switches the open part of the chain off and on |
 | A point in the EQ | Tab to it, arrow keys to move it, **+** and **−** for the width, Delete to remove it |
 | A dot in Routing | Enter, arrow keys to choose the other end, Enter to connect |
 | Comparing a measurement | **0** to **9** for the curves, **R** for the room correction |
@@ -49,7 +51,7 @@ Keyboard:
 **−** and **+** at the top right change the size of the whole interface; click the percentage for 100 %.
 
 Closing the window keeps the sound running; click VSC Engine in the Dock to get it back. **⌘Q** quits
-VSC and gives the Mac its own output back.
+VSC and gives the Mac its own output back. On Linux open VSC again to get the window back, and quit with **Ctrl+Q** or **Settings > About > Quit VSC**.
 
 ## Plugins
 
@@ -79,8 +81,9 @@ There are three modes, each with its own output, EQ and setup:
 
 - **Headphones**: no loudspeaker, no measuring.
 - **2.0 / 2.1**: left and right, and with **Subwoofer** a crossover. Any number of subwoofers.
-- **Multichannel**: 3.0, 4.0, 5.0, 7.0 and 5.0+2 (two at the top), each also with subwoofers (3.1 to 5.1+2). 4.0 is left, right and two
+- **Multichannel**: 3.0, 4.0, 5.0, 7.0, and with two to six at the top 5.0.2, 5.0.4, 7.0.2, 7.0.4, 9.0.4 and 9.0.6, each also with subwoofers (3.1 to 9.1.6). 4.0 is left, right and two
   surrounds, without a centre. Films play as they are: VSC 16ch takes L R C LFE Ls Rs Lb Rb on channels 1 to 8. The **Upmix** makes these channels out of stereo.
+  For a mix in another format or order, see [Input formats](#input-formats).
 
 **Channel check** is there in 2.0, too. The noise then goes where **Routing** leads left and right.
 
@@ -122,14 +125,54 @@ Buttons in **Routing**. The one that is lit is how the lines are now, and **Undo
 - **All to L/R**, only in **Multichannel**, connects all left ones to the left, all right ones to the right and the centre to both. The channels of VSC count as films use them: 1 L, 2 R, 3 centre, 4 subwoofer, 5 and 7 left,
   6 and 8 right, and above that odd ones left, even ones right. The subwoofer channel stays out, as is usual for stereo (ITU-R BS.775).
 
-The buttons change lines only, never a fader. From your apps, every line plays at full level, so films get louder than usual in stereo: ITU-R BS.775 takes the centre and the surround channels down by 3 dB.
-For the same, turn the faders of 3 and 5 to 8 to -3 dB. From the signals to the outputs, one that plays on two outputs is 3 dB lower on each by itself.
+The buttons change lines only, never a fader. From your apps, every line plays at full level, so films get louder than usual in stereo. If you know the format, use the [input format](#input-formats) instead: it takes
+each channel to the right level. From the signals to the outputs, one that plays on two outputs is 3 dB lower on each by itself.
+
+## Input formats
+
+For apps that play more than stereo, such as a DAW with a mix in 5.1.4. VSC mixes it to what you listen with: headphones, two loudspeakers, or any layout in **Loudspeakers**.
+
+1. In the app, choose **VSC 16ch** as the output, and connect its channel 1 to output 1, 2 to 2 and so on.
+2. In **Routing**, choose the **Input format**: 1.0 to 9.1.6, LCRS, or Auro 10.1, 11.1 and 13.1.
+3. Compare **Channels** with the order in your app, and choose another one if it differs:
+
+| | 5.1 | 7.1 |
+|---|---|---|
+| **Usual** | L R C LFE Ls Rs | L R C LFE Ls Rs Lb Rb |
+| **Film** | L C R Ls Rs LFE | L C R Ls Rs Lb Rb LFE |
+| **DTS** | L R Ls Rs C LFE | L R Ls Rs C LFE Lb Rb |
+| **Windows**, back before sides | as usual | L R C LFE Lb Rb Ls Rs |
+
+The top comes after these. For any other order, choose what a channel carries above its fader. If another channel had that already, the two swap.
+
+**Automatic** is without a format: headphones and two loudspeakers play what the lines in Routing say, and in Multichannel films play as they are.
+
+**The mix.** At first it is the usual one: the centre and the surrounds go to left and right 3 dB down, as in ITU-R BS.775. A pair that you do not have goes to the nearest one, also 3 dB down: the top to the
+loudspeakers below it, the back to the sides. A pair that lies between two of yours goes to both. The LFE plays from the subwoofer only.
+
+To change it, pull lines, or type levels into the table **Mix in dB** below. An empty field is not connected. **Usual mix** takes back all of your levels. VSC keeps your mix for each format and each layout,
+so 5.1.4 to stereo and 5.1.4 to 5.1 can both be your own. Presets have the format and its mixes.
+
+**Same loudness** makes the mix as loud as the original would be on loudspeakers of its own. It is on at first, and the number beside it is what VSC adds right now. Without it, a mix is some dB louder or quieter,
+and that depends on the music: channels with something in common add up, others do not. VSC measures all channels as in ITU-R BS.1770 and what each two have in common, over 3 s, and changes only the common gain,
+by -12 to +6 dB at most. Loud and quiet passages stay as they are, and a moved fader or level counts at once. The LFE does not count, as in the standard. In calculated programmes with 13 pairs of format and loudspeakers, up to
+4.5 dB became 0.01 dB. On the loudspeakers it was made for, a mix stays exactly as it is.
+
+**With the upmix**, in Multichannel, what the format does not have is made, and what it has is left alone:
+
+- From **stereo** everything is made as [below](#upmix).
+- From **5.1 to 5.1.4** only the top: quiet copies of left and right, 8 ms late, and behind you 10.5 ms late and with a little of the surround.
+- From **5.1 to 7.1** the surround plays from sides and back, each 3 dB down.
+- **Wide** loudspeakers get a quiet, later copy of left and right.
+
+On a Mac, leave the volume of such an app at 100 % in **Apps**, and do not let it be ducked: otherwise VSC plays it in stereo. The faders in **Routing** work for each channel.
 
 ## Upmix
 
 **Upmix** in **Loudspeakers**, for Multichannel only. It is on until you switch it off, and each output keeps its own setup.
 
-**Centre** and **Surround** say how much moves there. Without a subwoofer, bass stays in left and right.
+**Centre** says how much moves there, **Surround** how loud the room sound plays from the sides and the back. Without a subwoofer, bass stays in left and right.
+Surround and back loudspeakers belong at the height of your ears, like those in front.
 
 **As loud as stereo** makes up for what the upmix is quieter, so that switching it on and off (**B**) compares the sound and not the loudness. It is off at first. The number beside it
 is what VSC adds right now. The centre then needs more room: if VSC says that peaks get turned down, lower the volume of the Mac or the master in **Routing**.
@@ -147,17 +190,19 @@ outputs (it stays as loud in total), several to one, or none. **Reset wires** go
 
 How it is calculated:
 
-- **Centre**: what left and right have in common, found by least squares in narrow bands, after C. Faller. Four window lengths
+- **Centre**: what left and right have in common, in narrow bands. Like two microphones that listen to the middle: both channels are added so that the middle stays as it is and as little as
+  possible of the rest comes along (minimum variance, after J. Capon). The less alike they are, the quieter it gets. Four window lengths
   (11 to 85 ms) are calculated at once. At every frequency the ones that suit it count most: long ones for bass and tones, short ones for treble and attacks.
-  What two different signals could have in common by chance counts little.
-- **Surround**: from what is left without the centre, the part that has no direction, which is reverb, applause and wide effects, and the part in opposite phase.
-  It arrives 8 to 16 ms after the front, so that it is not heard as coming from there.
-- **Moved, not copied**: what goes to the centre is taken out of left and right, and so is half of the room sound. With Surround at 0 %, left, centre and right
-  together are the original again (to -120 dB or better), so errors of the separation cancel to a large part in the room.
+- **Left and right** are the original without the centre, and nothing else is taken out. So left, centre and right
+  together are always the original (to -120 dB or better), and errors of the separation cancel to a large part in the room.
+- **Surround** plays along: what is left without the centre, and less of what is louder on one side, because an instrument sits there. That leaves reverb, applause and wide effects.
+  At 100 % it is as loud as in left and right. It arrives 10 to 16 ms after the front, so that it is not heard as coming from there.
+- **Top** is no room sound but what a ceiling would send back: left and right again, 12 dB quieter, 8 ms later and with less treble. Further back it comes 2.5 to 5 ms later still. **Surround** makes it louder or quieter, too.
+- **Wide** (9.0.4 and up): left and right again, 10 dB quieter and 4 ms later, without the lowest bass and the highest treble.
 - **Delay**: 512 samples, 10.7 ms at 48 kHz and 11.6 ms at 44.1 kHz; 1024 samples above 50 kHz. All channels are 3 dB quieter than before, because the
   centre needs the room; not if two outputs share everything, and not with **As loud as stereo**.
-- **As loud as stereo**: all loudspeakers together get the same power as left and right had, weighted like loudness in ITU-R BS.1770. A fixed gain would not do: with music, the upmix is 3.0 to 4.2 dB
-  quieter, with Centre at 50 % up to 6 dB, and with Surround at 200 % it can be louder. VSC compares input and output over 3 s and changes only the common gain, by -3 to +7.6 dB at most. Loud and quiet passages
+- **As loud as stereo**: all loudspeakers together get the same power as left and right had, weighted like loudness in ITU-R BS.1770. A fixed gain would not do: with music, the upmix is 1.8 to 3.4 dB
+  quieter, with Centre at 50 % up to 6 dB, and with Surround at 200 % it can be louder. VSC compares input and output over 3 s and changes only the common gain, by -5 to +7.6 dB at most. Loud and quiet passages
   stay as they are. In 23 programmes with 10 settings, 0.3 dB were left over a whole programme, and 0.5 dB in any 3 s (0.9 dB with Surround at 200 %).
   It counts what is sent to the loudspeakers, so set their levels first, best **From a measurement**. What it does not count: the same low voice from two loudspeakers adds up at the seat, by up to 3 dB more than from the centre alone.
   With the volume of the Mac at full, loud music would need up to 4 dB more than there is, and the limiter takes that off again; from about -4 dB down there is enough room.
@@ -167,7 +212,7 @@ Against a phasy or watery sound:
 - **Two loudspeakers for everything** play exactly the original, up to Surround 100 %. A delayed copy in the same loudspeaker would be a comb filter, so there is none; above
   100 % there is more room sound, still without a delay. The same holds for every surround signal that you wire to an output of the front.
 - **Steady gains**: the averages last five windows, 0.05 to 0.4 s. Attacks are left to the short windows.
-- **Half of the room sound stays in front.** Taking out all of it leaves holes that come and go.
+- **The room sound stays in front**, and the surround adds to it. Taking it out leaves holes that come and go.
 - **No filters with a colour of their own**: left and right of the surround are 90 degrees apart at every frequency. Without that they would be partly in opposite phase, because the centre is missing in both.
   Side and back play the same room sound, the back 6 ms later and also turned.
 
@@ -175,25 +220,28 @@ Measured with six mixes whose parts are known, which were not used for tuning (s
 
 | | Faller 2006 | Paulus and Torcoli 2022 | VSC |
 |---|---|---|---|
-| Centre left over in left and right, lower is better | -9.9 dB | -13.0 dB | -13.7 dB |
-| Sides heard in the centre, lower is better | -10.6 dB | -11.2 dB | -9.9 dB |
-| Clean sound of left and right, 0 to 100 | 18 | 29 | 63 |
-| Clean sound of the centre, 0 to 100 | 30 | 48 | 65 |
-| Clean sound of the surround, 0 to 100 | 37 | 39 | 64 |
+| Centre left over in left and right, lower is better | -9.9 dB | -13.0 dB | -13.4 dB |
+| Sides heard in the centre, lower is better | -10.6 dB | -11.2 dB | -10.1 dB |
+| Clean sound of left and right, 0 to 100 | 18 | 29 | 67 |
+| Clean sound of the centre, 0 to 100 | 30 | 48 | 63 |
+| Clean sound of the surround, 0 to 100 | 37 | 39 | 62 |
 | Delay at 48 kHz | not compared | 21 ms | 11 ms |
 
-Both others are our own versions of what the papers describe. "Clean" is the 2f-model, a formula that predicts listening tests, here for each signal alone and compared with the same parts mixed with
+The two others are other methods, for comparison only. They are our own versions of what the papers describe. "Clean" is the 2f-model, a formula that predicts listening tests, here for each signal alone and compared with the same parts mixed with
 fixed levels. It is our own version, too, and no listening test: good for comparing, not as an absolute grade.
 
-A voice alone in the middle goes to the centre completely (-70 dB left over); a voice in a dense mix leaves a rest. Instruments that are far to one
-side leak into the surround on that side a little (-3 to -9 dB). It uses about 4 % of one processor core at 48 kHz and 16 to 20 % at 192 kHz; there, choose a buffer of at least 256 samples.
+A voice alone in the middle goes to the centre completely (-120 dB left over); a voice in a dense mix leaves a rest. Instruments that are far to one
+side are heard in the surround, too, quieter than in front (2 to 9 dB less). It uses about 4 % of one processor core at 48 kHz, also for 9.1.6, and 16 to 20 % at 192 kHz (on Linux half as much again); there, choose a buffer of at least 256 samples.
 
-Sources: C. Faller, *Multiple-Loudspeaker Playback of Stereo Signals*, J. Audio Eng. Soc. 54(11), 2006;
-J. Paulus and M. Torcoli, [*Geometrically-Motivated Primary-Ambient Decomposition With Center-Channel Extraction*](https://arxiv.org/abs/2206.02125), 2022;
-C. Avendano and J.-M. Jot, *A Frequency-Domain Approach to Multichannel Upmix*, J. Audio Eng. Soc. 52(7/8), 2004;
+Sources: J. Capon, *High-Resolution Frequency-Wavenumber Spectrum Analysis*, Proc. IEEE 57(8), 1969;
+R. Zelinski, *A Microphone Array With Adaptive Post-Filtering for Noise Reduction in Reverberant Rooms*, ICASSP 1988;
+C. Avendano and J.-M. Jot, *Ambience Extraction and Synthesis From Stereo Signals for Multi-Channel Audio Up-Mix*, ICASSP 2002;
+C. Avendano, *Frequency-Domain Source Identification and Manipulation in Stereo Mixes for Enhancement, Suppression and Re-Panning Applications*, WASPAA 2003;
 D. Mauler and R. Martin on low-delay windows, EUSIPCO 2007;
 E. Vickers, [*Frequency-Domain Two- to Three-Channel Upmix for Center Channel Derivation and Speech Enhancement*](https://audioroundtable.com/misc/CenterChannelFrequencyDomainUpmix.pdf), AES 127, 2009, on the artefacts;
 M. Torcoli, T. Kastner and J. Herre, [*Objective Measures of Perceptual Audio Quality Reviewed*](https://arxiv.org/abs/2110.11438), 2021, on the 2f-model.
+Compared with: C. Faller, *Multiple-Loudspeaker Playback of Stereo Signals*, J. Audio Eng. Soc. 54(11), 2006; J. Paulus and M. Torcoli,
+[*Geometrically-Motivated Primary-Ambient Decomposition With Center-Channel Extraction*](https://arxiv.org/abs/2206.02125), 2022.
 
 ## Measuring loudspeakers
 
@@ -317,6 +365,30 @@ Switch on **Settings > Other devices** on the Mac, and open the link shown there
 - If two devices move the same thing, the last one counts. In the EQ this goes for all points of the headphones or the loudspeaker together.
 - New devices are paired on the Mac, and measuring is done there, too. **Unpair all devices** ends every pairing.
 - The connection is not encrypted. Use it only in a network you trust.
+
+## On Linux
+
+VSC works with PipeWire, the sound service of current distributions, and does the same as on a Mac. These things differ:
+
+- **There is no driver.** VSC makes its sound device when it starts, and the device goes with it. Your desktop then plays on the output from before. After a restart of
+  the computer, open VSC, and it is the output again.
+- **No detour for the volume of an app.** VSC sets it at the stream of the app, on top of the volume that the app or your desktop gives it. Everything runs in one cycle with the clock of the
+  output, so the way through VSC adds no buffer of its own.
+- **Buffer size:** VSC starts with the one your system uses, usually 1024 samples (21 ms at 48 kHz). With a smaller one in the settings, sound arrives sooner, but every app has to
+  deliver more often. If you hear dropouts, go back to 1024.
+- **Films in 5.1 and 7.1:** in Multichannel without the upmix, the device has a loudspeaker name for each channel, and apps play all of theirs. With loudspeakers for 7.1, the surround of a 5.1 film
+  usually comes from the back pair: most players on Linux call it "rear". In all other modes it is a stereo device, and
+  PipeWire mixes films down to it.
+- **With an [input format](#input-formats)**, the device has the loudspeaker names of that format in every mode. So apps that go by names find their channels by themselves, whatever the order.
+- **Transport and titles** come from MPRIS, which nearly every player and browser has. An app without it has no play button.
+- **Plugins** are VST3 only, from `~/.vst3`, `/usr/lib/vst3` and `/usr/local/lib/vst3`. No LV2, no Windows plugins.
+- **The window** needs WebKitGTK (`libwebkit2gtk-4.1-0`, on Fedora `webkit2gtk4.1`). Without it, VSC opens the controls in your browser.
+- **Without a display** VSC runs, too, for example on a small computer at the loudspeakers. Start `vsc` there. On your own computer run `ssh -L 8777:localhost:8777 name-of-the-other`
+  and open <http://localhost:8777>. In Settings you can then switch on control from other devices, and need no SSH any more.
+- Your settings are in `~/.config/VSC`.
+
+If something does not work: `systemctl --user status pipewire wireplumber` says whether the sound service is running, and `vsc` in a terminal shows what VSC has to say. With PulseAudio
+or JACK instead of PipeWire, VSC cannot work.
 
 ## If something is wrong
 

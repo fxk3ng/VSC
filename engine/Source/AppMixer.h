@@ -8,30 +8,28 @@
 #include <vector>
 
 //==============================================================================
-// ProcessTapManager - per-application audio via CoreAudio process taps
-// (macOS 14.4+). Enumerates audio-producing apps, resolves name + icon, and taps
-// each one for a live per-app meter.
+// AppMixer: a volume and a meter for each app that plays into VSC, and who turns down whom.
 //
-// Per-app gain: an app is "controlled" only while its fader is off 0 dB. A
-// controlled app is muted-when-tapped (removed from VSC) and its gain-adjusted
-// audio is pushed into a ring buffer; the audio engine's output callback pulls
-// that via mixInto() and adds it to the physical output. So per-app volume is
-// applied at the output stage - no writing back into VSC, no device conflict.
+//  - On a Mac (mac/AppMixer.mm, macOS 14.4+) by CoreAudio process taps. An app is "controlled"
+//    only while its fader is off 0 dB: then it is muted-when-tapped (removed from VSC) and its
+//    gain-adjusted audio is pushed into a ring buffer, from where mixInto() brings it back into
+//    VSC. Requires the "audio recording" TCC permission (NSAudioCaptureUsageDescription).
+//  - On Linux (linux/AppMixer.cpp) PipeWire turns down the stream itself, so nothing takes a
+//    detour and mixInto() has nothing to do.
 //
-// Requires the "audio recording" TCC permission (NSAudioCaptureUsageDescription).
-// On < macOS 14.4 or without permission, isAvailable() is false / getApps() empty.
+// If the system cannot do it, isAvailable() is false and getApps() empty.
 //==============================================================================
-class ProcessTapManager
+class AppMixer
 {
 public:
-    ProcessTapManager();
-    ~ProcessTapManager();
+    AppMixer();
+    ~AppMixer();
 
     bool isAvailable() const;
 
     struct App
     {
-        uint32_t id = 0;      // owning app's pid — stable while the app lives, even
+        uint32_t id = 0;      // on a Mac the owning app's pid — stable while the app lives, even
                               // as its audio helper processes come and go
         int      pid = 0;
         std::string name;
@@ -95,7 +93,8 @@ public:
     // controlled apps into the given stereo output (contiguous, stride 1).
     void mixInto (float* left, float* right, int numSamples) noexcept;
 
+    struct Impl;                         // AppMixerCore.h
+
 private:
-    struct Impl;
     std::unique_ptr<Impl> impl;
 };

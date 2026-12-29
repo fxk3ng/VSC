@@ -2,13 +2,13 @@ import { test, expect, type Page } from '@playwright/test'
 import { patched } from '../src/useRouting'
 
 // The loudspeakers in their three modes. The engine is made up here, with the same answers.
-const ROLES = ['L', 'R', 'C', 'Sub', 'Ls', 'Rs', 'Lb', 'Rb', 'Tl', 'Tr']
+const ROLES = ['L', 'R', 'C', 'Sub', 'Ls', 'Rs', 'Lb', 'Rb', 'Tl', 'Tr', 'Tbl', 'Tbr', 'Tml', 'Tmr', 'Lw', 'Rw']
 const strips = (n: number) => Array.from({ length: n }, () => ({ gain: 1, phase: false }))
-async function open(page: Page, o: { outputs?: number; now?: string; state?: object; slow?: number; own?: Record<string, number[]>; view?: string } = {}) {
+async function open(page: Page, o: { outputs?: number; now?: string; state?: object; slow?: number; own?: Record<string, number[]>; view?: string; source?: object } = {}) {
   const sent: any[] = [], noises: any[] = [], routed: any[] = [], outputs = o.outputs ?? 8, own: Record<string, number[]> = { ...o.own }, trims: Record<number, any> = {}
   let u: any = { upmix: true, layout: '5', sub: false, centre: 1, surround: 1, even: false, crossover: 80, solo: null, delayMs: 10.67, speakers: ROLES.map((role) => ({ role, level: role === 'Sub' ? -10 : 0, phase: false, distance: 200, cut: -1 })), ...o.state }, now = o.now ?? 'multichannel'
   const many = () => now === 'multichannel', layout = () => (many() ? u.layout : '2'), plays = () => (many() ? outputs >= 2 : now === 'loudspeakers' && u.sub)
-  const shape = () => { const l = layout(), b = ['L', 'R', l === '4' || l === '2' ? null : 'C', u.sub ? 'Sub' : null, ...(l === '3' || l === '2' ? [] : ['Ls', 'Rs']), ...(l === '7' ? ['Lb', 'Rb'] : l === '5+2' ? ['Tl', 'Tr'] : [])]; while (b[b.length - 1] === null) b.pop(); return b }
+  const shape = () => { const l = layout(), b = ['L', 'R', l === '4' || l === '2' ? null : 'C', u.sub ? 'Sub' : null, ...(l === '3' || l === '2' ? [] : ['Ls', 'Rs']), ...(l[0] >= '7' ? ['Lb', 'Rb'] : []), ...(l[0] === '9' ? ['Lw', 'Rw'] : []), ...(l[1] ? ['Tl', 'Tr'] : []), ...(l[2] === '6' ? ['Tml', 'Tmr'] : []), ...(l[2] >= '4' ? ['Tbl', 'Tbr'] : [])]; while (b[b.length - 1] === null) b.pop(); return b }
   const bus = () => (plays() ? shape() : [])
   // As in ControlServer::wiredFor.
   const view = () => {
@@ -19,6 +19,9 @@ async function open(page: Page, o: { outputs?: number; now?: string; state?: obj
     return { ...u, ...(u.even && u.upmix && many() ? { evenDb: 3.7 } : {}), mode: now, layout: layout(), outputs, shared, custom: Object.keys(own).length > 0, bus: bus(), outs: plays() ? outs : [], speakers: u.speakers.map((s: any) => ({ ...s, wires: to[s.role] ?? [], placed: outs.some((x) => x.plays[0] === s.role) })),
       subs: (to.Sub ?? []).map((channel) => ({ channel, level: 0, delay: 0, phase: false, back: false, ...trims[channel] })) }
   }
+  // Nothing said about the source: without the upmix, films play as they are.
+  const FILM = ['L', 'R', 'C', 'Sub', 'Ls', 'Rs', 'Lb', 'Rb'], source = () => { const mixes = many() && !u.upmix; return { format: 'auto', formats: ['5.1', '5.1.4'], order: 'smpte', orders: {}, channels: Array.from({ length: 16 }, (_, i) => (i < (mixes ? 8 : 2) ? FILM[i] : null)), even: true, mixes, to: shape(),
+    mix: Array.from({ length: 16 }, (_, i) => shape().map((r) => (mixes && r && r === FILM[i] ? 0 : null))), own: {}, made: mixes ? [] : shape().filter((r) => r && !['L', 'R', 'Sub'].includes(r)), ...o.source } }
   const wide = () => bus().length || 2, kept = { device: 'ifc', deviceName: '', label: '' }, listening = () => ({ now, headphones: kept, loudspeakers: kept, multichannel: kept })
   const routing: any = { master: 1, inputs: strips(6), outputs: strips(16), numInputs: 6, matrix: Array.from({ length: 6 }, (_, i) => Array.from({ length: 8 }, (_, k) => i < 2 && i === k)) }
   await page.route('**/api/**', async (route) => {
@@ -38,6 +41,7 @@ async function open(page: Page, o: { outputs?: number; now?: string; state?: obj
       return json(view())
     }
     if (path === '/api/speakers') return json(view())
+    if (path === '/api/source') return json(source())
     if (path === '/api/eq') return json({ global: [], channels: Array.from({ length: 8 }, () => []), numChannels: plays() ? view().outs.length : 2, preset: '' })
     if (path === '/api/meters') return json({ inputs: [], outputs: [0.5, 0.5], signals: [0.5, 0.5, 0.5, 0, 0.1, 0.1, 0, 0] })
     if (path === '/api/routing') return json({ ...routing, numOutputs: wide() })
@@ -138,10 +142,10 @@ test('the upmix as loud as stereo: what it adds, undo, and when the volume is to
 test('every format can be chosen, and the drawing shows its loudspeakers', async ({ page }) => {
   const e = await open(page)
   await expect(around(page).getByRole('button')).toHaveCount(5)
-  for (const [name, n] of [['3.0', 3], ['4.0', 4], ['7.0', 7], ['5.0+2', 7]] as const) { await layout(page, name).click(); await expect(around(page).getByRole('button')).toHaveCount(n) }
+  for (const [name, n] of [['3.0', 3], ['4.0', 4], ['7.0', 7], ['5.0.2', 7]] as const) { await layout(page, name).click(); await expect(around(page).getByRole('button')).toHaveCount(n) }
   await page.getByRole('button', { name: 'Subwoofer', exact: true }).first().click()
-  for (const [name, n] of [['3.1', 4], ['4.1', 5], ['5.1', 6], ['7.1', 8], ['5.1+2', 8]] as const) { await layout(page, name).click(); await expect(around(page).getByRole('button')).toHaveCount(n); await expect(layout(page, name)).toHaveAttribute('aria-pressed', 'true') }
-  expect(e.state()).toMatchObject({ layout: '5+2', sub: true })
+  for (const [name, n] of [['3.1', 4], ['4.1', 5], ['5.1', 6], ['7.1', 8], ['5.1.4', 10], ['7.1.2', 10], ['7.1.4', 12], ['9.1.4', 14], ['5.1.2', 8]] as const) { await layout(page, name).click(); await expect(around(page).getByRole('button')).toHaveCount(n); await expect(layout(page, name)).toHaveAttribute('aria-pressed', 'true') }
+  expect(e.state()).toMatchObject({ layout: '5+2', sub: true }); await layout(page, '9.1.6').click(); await expect(around(page).getByRole('button')).toHaveCount(16)
   const boxes = await Promise.all((await around(page).getByRole('button').all()).map((b) => b.boundingBox()))
   for (const a of boxes) for (const b of boxes) if (a !== b) expect(a!.x + a!.width <= b!.x || b!.x + b!.width <= a!.x || a!.y + a!.height <= b!.y || b!.y + b!.height <= a!.y).toBe(true)
 })
@@ -306,4 +310,18 @@ test('EQ and Routing name the loudspeakers, also when it was switched elsewhere'
   await expect(page.getByRole('list', { name: 'Signal chain' })).toContainText('Interface, 5.0')
   await view_(page, 'Routing'); await expect(page.getByRole('slider', { name: 'Surround left volume' })).toBeVisible()
   e.switch('loudspeakers'); await expect(page.getByRole('slider', { name: 'Output Right' })).toBeVisible()
+})
+
+// What the source has is not made. The numbers are those of the engine (see sync/).
+test('a source with a format: what the upmix adds, and how loud', async ({ page }) => {
+  const mix = Array.from({ length: 16 }, () => Array(10).fill(null)); ['L', 'R', 'C', 'Sub', 'Ls', 'Rs'].forEach((_, i) => { mix[i][i] = 0 })
+  const source = { format: '5.1', orders: { smpte: ['L', 'R', 'C', 'Sub', 'Ls', 'Rs'] }, channels: ['L', 'R', 'C', 'Sub', 'Ls', 'Rs', ...Array(10).fill(null)], mixes: true, mix, made: ['Tl', 'Tr', 'Tbl', 'Tbr'], evenDb: 1.2 }
+  const e = await open(page, { outputs: 12, state: { layout: '5+4', sub: true, even: true }, source })
+  await expect(page.getByRole('checkbox', { name: 'As loud as 5.1' })).toBeChecked(); await expect(page.getByText('Adds what 5.1 does not have: Tl, Tr, Tbl, Tbr.')).toBeVisible()
+  await expect(page.getByRole('slider', { name: 'Centre' })).toBeDisabled(); await expect(page.getByRole('slider', { name: 'Surround' })).toBeEnabled()      // there is a centre already
+  await page.getByRole('switch', { name: 'Upmix on' }).uncheck(); await expect(page.getByText('5.1 is mixed to these loudspeakers.')).toBeVisible(); await expect(page.getByRole('checkbox', { name: 'As loud as 5.1' })).toBeEnabled()
+  await view_(page, 'Routing'); await page.getByRole('tab', { name: 'Apps to signals' }).click(); await expect(page.locator('[data-wire]')).toHaveCount(6)
+  await page.route('**/api/feedback', (r) => r.fulfill({ json: { enabled: true, active: false, frequency: 0, reductionDb: -3 } })); await expect(page.getByText('Lower the volume a little.')).toBeVisible()
+  for (const name of ['1:1', 'All to L/R']) await expect(page.getByRole('button', { name, exact: true })).toBeDisabled()
+  expect(e.routed).toEqual([])
 })

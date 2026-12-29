@@ -71,9 +71,10 @@ input[type='number']::-webkit-inner-spin-button { display: none; }
 .fader::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 28px; border: 0; border-radius: 3px; box-shadow: 0 2px 4px rgb(0 0 0 / .6);
   background: linear-gradient(90deg, #f4f5f5 0 42%, #33363a 42% 58%, #c9cccf 58%); }
 .fader::-moz-range-thumb { width: 14px; height: 28px; border: 0; border-radius: 3px; background: linear-gradient(90deg, #f4f5f5 0 42%, #33363a 42% 58%, #c9cccf 58%); }
-.fader.v { writing-mode: vertical-lr; direction: rtl; width: 32px; height: 122px; }
-.fader.v::-webkit-slider-runnable-track { width: 4px; border-radius: 2px; background: linear-gradient(to top, var(--well) var(--a), var(--accent) var(--a) var(--b), var(--well) var(--b)); }
-.fader.v::-moz-range-track { width: 4px; border-radius: 2px; background: linear-gradient(to top, var(--well) var(--a), var(--accent) var(--a) var(--b), var(--well) var(--b)); }
+/* The line is drawn here and not by its own part: that one has no length in WebKitGTK before 2.54, which is that of Ubuntu 24.04 and Debian. */
+.fader.v { writing-mode: vertical-lr; direction: rtl; width: 32px; height: 122px; background: linear-gradient(to top, var(--well) var(--a), var(--accent) var(--a) var(--b), var(--well) var(--b)) center / 4px 100% no-repeat; }
+.fader.v::-webkit-slider-runnable-track { width: 4px; }
+.fader.v::-moz-range-track { width: 4px; }
 .fader.v::-webkit-slider-thumb { width: 32px; height: 12px; margin-inline-start: 0; margin-left: -14px; background: linear-gradient(#f4f5f5 0 42%, #33363a 42% 58%, #c9cccf 58%); }
 .fader.v::-moz-range-thumb { width: 32px; height: 12px; background: linear-gradient(#f4f5f5 0 42%, #33363a 42% 58%, #c9cccf 58%); }
 
@@ -272,6 +273,10 @@ h3.line > .switch { margin-left: 4px; font-weight: 500; }
 .routing { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: var(--round); }
 .routing svg { display: block; touch-action: none; } .routing text { font: 14px var(--font); fill: var(--dim); }
 .routing [tabindex]:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.routing .role { width: 54px; height: 28px; padding: 0 2px; font-size: 14px; text-align: center; text-align-last: center; appearance: none; -webkit-appearance: none; }
+.source label.line, .mix > .line { display: flex; align-items: center; gap: 10px; } .source .check { margin-left: 4px; } .source label.line { flex-wrap: wrap; max-width: 100%; } .source select { width: 124px; max-width: 100%; } .source select.order { width: 330px; } .source .db { min-width: 62px; font-variant-numeric: tabular-nums; }
+.mix { margin-top: var(--gap); padding: 10px 14px 12px; } .mix h3 { margin: 0; } .mix .hint { margin: 0; } .mix .scroll { overflow-x: auto; margin-top: 8px; } .mix table { border-spacing: 4px 3px; } .mix th { font-weight: 600; color: var(--dim); min-width: 30px; } .mix tbody th { text-align: left; padding-right: 6px; color: var(--text); }
+.mix input { width: 54px; height: 28px; padding: 0 4px; text-align: center; font-size: 14px; color: var(--dim); } .mix input.own { color: var(--text); border-color: var(--dim); font-weight: 600; }
 
 /* ---- the tour: the part it is about stays clear, and can be used ---- */
 body:has(.tour) main { padding-bottom: 80vh; }              /* room to bring every part to the top, on a short page too */

@@ -13,7 +13,7 @@ part() {   # title, file, [last line of the file to use]
 }
 {
 cat <<'T'
-VSC, a virtual sound card for macOS
+VSC, sound control for macOS and Linux
 Copyright (C) 2026 Felix Knauff
 
 The engine and the web interface are free software: you can redistribute and/or
@@ -21,7 +21,7 @@ modify them under the terms of the GNU Affero General Public License, version 3
 or later. They come WITHOUT ANY WARRANTY. The source code is at
 https://github.com/fxk3ng/VSC and part of every release (VSC-<version>-source.tar.gz).
 
-The sound device "VSC 16ch" is a separate program. It is a modified build of
+On macOS the sound device "VSC 16ch" is a separate program. It is a modified build of
 BlackHole 0.7.1, Copyright (C) 2019-2026 Existential Audio Inc., under the GNU
 General Public License, version 3. Only its name, identifiers and version
 number were changed. VSC is not made, supported or endorsed by Existential Audio.
@@ -44,6 +44,7 @@ part "Steinberg VST3 SDK 3.7.12: interfaces and base (part of JUCE, used under t
 part "Steinberg VST3 SDK 3.7.12: helper classes (part of JUCE)" "$V/public.sdk/LICENSE.txt"
 part "FLAC (part of JUCE)" "$M/juce_audio_formats/codecs/flac/Flac Licence.txt"
 part "Ogg Vorbis (part of JUCE)" "$M/juce_audio_formats/codecs/oggvorbis/Ogg Vorbis Licence.txt"
+part "PipeWire (headers, in VSC for Linux)" scripts/licenses/PipeWire.txt
 part "cpp-httplib" "$DEPS/httplib-src/LICENSE"
 part "React, React DOM, Scheduler" "$N/react/LICENSE"
 part "Barlow Semi Condensed (font)" "$N/@fontsource/barlow-semi-condensed/LICENSE"

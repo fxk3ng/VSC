@@ -5,7 +5,7 @@ import { get } from './api'
 // has a mark for each part of its settings. A page looks at the marks a few times a second
 // and fetches a part again as soon as its mark is another one.
 
-export type Part = 'sound' | 'mic' | 'routing' | 'routingIn' | 'monitor' | 'speakers' | 'output' | 'input' | 'apps' | 'tabs' | 'settings' | 'scenes' | 'plugins' | 'presets' | 'measurements'
+export type Part = 'sound' | 'mic' | 'routing' | 'routingIn' | 'source' | 'monitor' | 'speakers' | 'output' | 'input' | 'apps' | 'tabs' | 'settings' | 'scenes' | 'plugins' | 'presets' | 'measurements'
 
 const marks: Partial<Record<Part, string>> = {}, listeners = new Map<Part, Set<() => void>>()
 export const hasMark = (part: Part) => part in marks                    // an engine that tells

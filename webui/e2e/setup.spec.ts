@@ -36,3 +36,40 @@ test('the source code and the support page are in Settings, and open outside of 
     await expect(link).toHaveAttribute('href', url); await expect(link).toHaveAttribute('target', '_blank')
   }
 })
+
+test('on Linux the guide has no steps of macOS, and one button makes VSC the output', async ({ page }) => {
+  let selected = false
+  const sent: string[] = []
+  await page.route('**/api/**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (route.request().method() === 'POST') { sent.push(`${path} ${route.request().postData()}`); if (path === '/api/setup/output') selected = true; return route.fulfill({ json: { ok: true } }) }
+    return route.fulfill({ json: ({ '/api/eq': { global: [], channels: [[], []], numChannels: 2 }, '/api/setup': { device: 'VSC 16ch', microphone: 'granted', selected, status: '' },
+      '/api/settings': { remote: false, local: true, urls: [], version: '1.4.0', platform: 'linux' } } as Record<string, object>)[path] ?? {} })
+  })
+  await page.goto('/?window')
+  const guide = page.getByRole('region', { name: 'Setup guide' })
+  await expect(guide.getByRole('listitem')).toHaveCount(3)
+  await expect(guide).not.toContainText(/Mac|microphone|Privacy/)
+  await guide.getByRole('button', { name: 'Use VSC as the output' }).click()
+  await expect(guide).toHaveCount(0, { timeout: 5000 })
+  expect(sent).toContain('/api/setup/output {}')
+
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const settings = page.getByRole('region', { name: 'Settings' })
+  await expect(settings).not.toContainText(/\bMac\b|Dock|⌘/)
+  await settings.getByRole('button', { name: 'Quit VSC' }).click()
+  expect(sent.some((s) => s.startsWith('/api/window'))).toBe(false)                    // asks first
+  await page.keyboard.press('Control+q')
+  await expect.poll(() => sent.filter((s) => s === '/api/window {"do":"quit"}').length).toBe(1)
+})
+
+test('on a Mac nothing quits VSC from the page', async ({ page }) => {
+  const sent: string[] = []
+  await page.route('**/api/**', (route) => { if (route.request().method() === 'POST') sent.push(new URL(route.request().url()).pathname); return route.fulfill({ json: {} }) })
+  await page.goto('/?window')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Quit VSC' })).toHaveCount(0)
+  await page.keyboard.press('Control+q')
+  await page.waitForTimeout(200)
+  expect(sent).not.toContain('/api/window')
+})

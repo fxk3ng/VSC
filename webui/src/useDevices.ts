@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { get, post } from './api'
 import { keep, usePoll } from './usePoll'
 import { Own, useNews } from './sync'
+import { type System } from './system'
 
 // The devices and what is set for all of the sound: format, monitor, protection and
 // what is allowed to other devices.
@@ -11,7 +12,7 @@ export type Device = { name: string; uid: string; channels: number; isAggregate:
 export type Monitor = { mono: boolean; dim: boolean; mute: boolean }
 export type Feedback = { enabled: boolean; active: boolean; frequency: number; reductionDb: number }
 export type Audio = { sampleRate: number; bufferSize: number; sampleRates: number[]; bufferSizes: number[] }
-export type Remote = { remote: boolean; ip: string; port: number; urls: string[]; local?: boolean; notice?: string; version?: string; autoProfiles?: boolean }
+export type Remote = { remote: boolean; ip: string; port: number; urls: string[]; local?: boolean; notice?: string; version?: string; autoProfiles?: boolean; platform?: System }
 
 const NO_AUDIO: Audio = { sampleRate: 0, bufferSize: 0, sampleRates: [], bufferSizes: [] }
 

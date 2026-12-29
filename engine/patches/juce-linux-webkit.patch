@@ -1,0 +1,84 @@
+diff --git a/modules/juce_gui_extra/native/juce_WebBrowserComponent_linux.cpp b/modules/juce_gui_extra/native/juce_WebBrowserComponent_linux.cpp
+--- a/modules/juce_gui_extra/native/juce_WebBrowserComponent_linux.cpp
++++ b/modules/juce_gui_extra/native/juce_WebBrowserComponent_linux.cpp
+@@ -399,15 +399,17 @@ private:
+     //==============================================================================
+     DynamicLibrary webkitLib, jsLib, soupLib;
+ 
+-    DynamicLibrary gtkLib    { "libgtk-3.so" },
+-                   glib      { "libglib-2.0.so" };
+-
+-    const bool webKitIsAvailable =    (   openWebKitAndDependencyLibraries ({ "libwebkit2gtk-4.1.so",
+-                                                                              "libjavascriptcoregtk-4.1.so",
+-                                                                              "libsoup-3.0.so" })
+-                                       || openWebKitAndDependencyLibraries ({ "libwebkit2gtk-4.0.so",
+-                                                                              "libjavascriptcoregtk-4.0.so",
+-                                                                              "libsoup-2.4.so" }))
++    // VSC patch: with the version in the name. Without it they are only there if the packages for
++    // developers are installed.
++    DynamicLibrary gtkLib    { "libgtk-3.so.0" },
++                   glib      { "libglib-2.0.so.0" };
++
++    const bool webKitIsAvailable =    (   openWebKitAndDependencyLibraries ({ "libwebkit2gtk-4.1.so.0",
++                                                                              "libjavascriptcoregtk-4.1.so.0",
++                                                                              "libsoup-3.0.so.0" })
++                                       || openWebKitAndDependencyLibraries ({ "libwebkit2gtk-4.0.so.37",
++                                                                              "libjavascriptcoregtk-4.0.so.18",
++                                                                              "libsoup-2.4.so.1" }))
+                                    && loadWebkitSymbols()
+                                    && loadGtkSymbols()
+                                    && loadJsLibSymbols()
+@@ -451,6 +453,7 @@ public:
+     }
+ 
+     int getFd() const     { return inChannel; }
++    bool hasEnded() const { return ended; }
+ 
+     void tryNextRead (ReturnAfterMessageReceived ret = ReturnAfterMessageReceived::no)
+     {
+@@ -473,6 +476,14 @@ public:
+                 break;
+             }
+ 
++            // VSC patch: the other side is gone. Without this, both sides go on reading for ever.
++            if (actual == 0)
++            {
++                ended = true;
++                errno = EPIPE;
++                break;
++            }
++
+             pos += static_cast<size_t> (actual);
+ 
+             if (pos == len)
+@@ -547,7 +558,7 @@ private:
+     Responder* responder = nullptr;
+     int inChannel = 0;
+     size_t pos = 0;
+-    bool receivingLength = true;
++    bool receivingLength = true, ended = false;
+     union { char data [sizeof (size_t)]; size_t len; } bufferLength;
+     HeapBlock<char> buffer;
+ };
+@@ -1434,9 +1445,9 @@ private:
+                 for (;;)
+                 {
+                     kill (childProcess, SIGTERM);
+-                    waitpid (childProcess, &status, 0);
+ 
+-                    if (WIFEXITED (status))
++                    // VSC patch: one that a signal has ended has not "exited", and there is nothing more to wait for.
++                    if (waitpid (childProcess, &status, 0) < 0 || WIFEXITED (status) || WIFSIGNALED (status))
+                         break;
+                 }
+             }
+@@ -1539,6 +1550,9 @@ private:
+ 
+             receiver->tryNextRead();
+ 
++            if (receiver->hasEnded())
++                return;
++
+             int result = 0;
+ 
+             while (result == 0 || (result < 0 && errno == EINTR))

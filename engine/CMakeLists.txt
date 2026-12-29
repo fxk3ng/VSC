@@ -8,7 +8,16 @@ if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "14.4" CACHE STRING "Minimum macOS version" FORCE)
 endif()
 
-project(VSCEngine VERSION 1.3.0 LANGUAGES C CXX OBJC OBJCXX)
+project(VSCEngine VERSION 1.4.0 LANGUAGES C CXX)
+if(APPLE)
+    enable_language(OBJC OBJCXX)
+    set(VSC_SYSTEM mac)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(VSC_SYSTEM linux)
+    include(GNUInstallDirs)
+else()
+    message(FATAL_ERROR "VSC runs on macOS and Linux")
+endif()
 
 # ---- License: this engine is AGPLv3 (JUCE used under its AGPLv3 option). ----
 
@@ -29,9 +38,16 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(juce)
 
-# JUCE handles device notifications on CoreAudio's thread and can crash when a
-# device is closed at that moment. Applied once; later runs find it in place.
-set(VSC_JUCE_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/patches/juce-coreaudio-notifications.patch")
+# Patches for JUCE. Applied once; later runs find them in place.
+#   Mac:   it handles device notifications on CoreAudio's thread and can crash when a device
+#          is closed at that moment.
+#   Linux: it looks for WebKit under names that only the packages for developers have, and the
+#          process with the page goes on for ever, at full load, if the app ends the hard way.
+if(APPLE)
+    set(VSC_JUCE_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/patches/juce-coreaudio-notifications.patch")
+else()
+    set(VSC_JUCE_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/patches/juce-linux-webkit.patch")
+endif()
 execute_process(COMMAND git apply --reverse --check "${VSC_JUCE_PATCH}"
                 WORKING_DIRECTORY "${juce_SOURCE_DIR}" RESULT_VARIABLE VSC_PATCH_MISSING OUTPUT_QUIET ERROR_QUIET)
 if(VSC_PATCH_MISSING)
@@ -59,10 +75,18 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(httplib)
 
+if(APPLE)
+    set(VSC_PRODUCT "VSC Engine")
+else()
+    set(VSC_PRODUCT "vsc-engine")
+endif()
+
 juce_add_gui_app(VSCEngine
-    PRODUCT_NAME "VSC Engine"
+    PRODUCT_NAME "${VSC_PRODUCT}"
+    NEEDS_WEB_BROWSER TRUE          # Linux: the headers of WebKitGTK. It is loaded while running, if it is there.
     BUNDLE_ID    com.felix.vsc.engine
-    # App icon (JUCE generates the .icns and wires up CFBundleIconFile).
+    # App icon (JUCE generates the .icns and wires up CFBundleIconFile). Drawn in packaging/icon.
+    # JUCE puts one size into it; VSCEngineFinalize brings the one with all of them.
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/../VSCAppIcon.png"
     # Reading VSC 16ch is an audio INPUT, which macOS gates behind microphone
     # (TCC) permission. Without this the app gets a silent input stream when
@@ -80,38 +104,65 @@ juce_add_gui_app(VSCEngine
 
 juce_generate_juce_header(VSCEngine)
 
+target_include_directories(VSCEngine PRIVATE Source)
 target_sources(VSCEngine PRIVATE
     Source/Main.cpp
     Source/AudioEngine.cpp
     Source/InputEngine.cpp
     Source/MeasureTool.cpp
-    Source/Upmix.cpp
-    Source/PluginHost.cpp
-    Source/AudioUnits.mm
-    Source/AppMixerWriter.cpp
-    Source/ClockLock.cpp
-    Source/CoreAudioUtil.cpp
-    Source/DeviceList.cpp
     Source/OutputGuard.cpp
-    Source/Permissions.mm
-    Source/BrowserSetup.mm
+    Source/Upmix.cpp
+    Source/Formats.cpp
+    Source/PluginHost.cpp
+    Source/AppMixer.cpp
     Source/MultiBandEq.cpp
     Source/SpectrumAnalyzer.cpp
     Source/ControlServer.cpp
     Source/ControlJson.cpp
     Source/ControlSound.cpp
     Source/ControlSpeakers.cpp
+    Source/ControlSource.cpp
     Source/ControlApps.cpp
     Source/ControlMeasure.cpp
     Source/ControlSync.cpp
-    Source/ProcessTapManager.mm    # per-app mixer (CoreAudio process taps, ObjC++)
-    Source/MediaControl.mm         # per-app transport (AppleScript / media keys, ObjC++)
-    Source/NowPlaying.mm           # track metadata from player apps (AppleScript, ObjC++)
 )
 
-# Objective-C++ with ARC. (AudioUnits.mm manages its memory itself.)
-set_source_files_properties(Source/ProcessTapManager.mm Source/MediaControl.mm Source/NowPlaying.mm Source/Permissions.mm Source/BrowserSetup.mm
-                            PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+# What differs from system to system, behind the same headers.
+if(APPLE)
+    target_sources(VSCEngine PRIVATE
+        Source/mac/SystemAudio.cpp      # CoreAudio
+        Source/mac/DeviceList.cpp
+        Source/mac/ClockLock.cpp
+        Source/mac/AppMixerWriter.cpp
+        Source/mac/AppMixer.mm          # per-app mixer (CoreAudio process taps)
+        Source/mac/MediaControl.mm      # per-app transport (AppleScript / media keys)
+        Source/mac/NowPlaying.mm        # track metadata from player apps (AppleScript)
+        Source/mac/Permissions.mm
+        Source/mac/BrowserSetup.mm
+        Source/mac/AudioUnits.mm
+    )
+    # Objective-C++ with ARC. (AudioUnits.mm manages its memory itself.)
+    set_source_files_properties(Source/mac/AppMixer.mm Source/mac/MediaControl.mm Source/mac/NowPlaying.mm Source/mac/Permissions.mm Source/mac/BrowserSetup.mm
+                                PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(PIPEWIRE REQUIRED IMPORTED_TARGET libpipewire-0.3>=0.3.65)
+    pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0 gio-unix-2.0)
+    target_sources(VSCEngine PRIVATE
+        Source/linux/Graph.cpp          # what PipeWire has: devices, apps, connections
+        Source/linux/SystemAudio.cpp
+        Source/linux/DeviceList.cpp
+        Source/linux/SoundDevice.cpp    # a PipeWire filter as an audio device for JUCE
+        Source/linux/AppMixer.cpp       # per-app mixer (the volumes of the streams)
+        Source/linux/Players.cpp        # per-app transport and track metadata (MPRIS)
+        Source/linux/DesktopApps.cpp    # names and icons of apps, browsers, file manager
+        Source/linux/AudioUnits.cpp     # there are none
+        Source/linux/Small.cpp          # what a Mac needs and Linux does not
+    )
+    target_link_libraries(VSCEngine PRIVATE PkgConfig::PIPEWIRE PkgConfig::GIO)
+    # We talk to PipeWire ourselves, so JUCE needs neither ALSA nor JACK.
+    target_compile_definitions(VSCEngine PRIVATE JUCE_ALSA=0 JUCE_JACK=0)
+endif()
 
 # The web UI is copied into the app. This path is only a fallback for development;
 # a release leaves it out, so that no path of the build machine ends up in the app.
@@ -123,13 +174,24 @@ target_compile_definitions(VSCEngine PRIVATE
     JUCE_WEB_BROWSER=1
     JUCE_USE_CURL=0
     JUCE_PLUGINHOST_VST3=1          # no VST2: it needs an SDK that Steinberg no longer licenses
-    JUCE_PLUGINHOST_AU=1
+    JUCE_PLUGINHOST_AU=$<BOOL:${APPLE}>
     VSC_CONTROL_PORT=8777
     CPPHTTPLIB_LISTEN_BACKLOG=64    # the default of 5 drops connections when a page opens several at once
     VSC_VERSION="${PROJECT_VERSION}"
 )
 
-set(VSC_AU_FRAMEWORKS "-framework AudioUnit" "-framework CoreAudioKit" "-framework AVFAudio")   # to host Audio Units
+if(APPLE)
+    set(VSC_AU_FRAMEWORKS "-framework AudioUnit" "-framework CoreAudioKit" "-framework AVFAudio")   # to host Audio Units
+    set(VSC_AU_SOURCES Source/mac/AudioUnits.mm)
+    # macOS merges C++ symbols of the same name between a program and what it loads. Many
+    # plugins are made with JUCE, too, in another version: one that would use our code
+    # with its own data crashes. So whatever loads plugins exports nothing.
+    set(VSC_HIDE "-Wl,-no_exported_symbols")
+else()
+    set(VSC_AU_FRAMEWORKS "")
+    set(VSC_AU_SOURCES Source/linux/AudioUnits.cpp)
+    set(VSC_HIDE "-Wl,--exclude-libs,ALL,--as-needed")     # a program on Linux exports nothing unless asked to
+endif()
 
 target_link_libraries(VSCEngine PRIVATE
     ${VSC_AU_FRAMEWORKS}
@@ -139,15 +201,16 @@ target_link_libraries(VSCEngine PRIVATE
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags
-    "-framework AVFoundation"       # microphone permission
-    "-framework AppKit"             # NSRunningApplication / NSImage for app icons
-    "-framework WebKit"             # the interface in the app window
 )
+if(APPLE)
+    target_link_libraries(VSCEngine PRIVATE
+        "-framework AVFoundation"       # microphone permission
+        "-framework AppKit"             # NSRunningApplication / NSImage for app icons
+        "-framework WebKit"             # the interface in the app window
+    )
+endif()
 
-# macOS merges C++ symbols of the same name between a program and what it loads. Many
-# plugins are made with JUCE, too, in another version: one that would use our code
-# with its own data crashes. So whatever loads plugins exports nothing.
-target_link_options(VSCEngine PRIVATE "-Wl,-no_exported_symbols")
+target_link_options(VSCEngine PRIVATE "${VSC_HIDE}")
 
 set(VSC_WEBUI_DIST "${CMAKE_CURRENT_SOURCE_DIR}/../webui/dist")
 
@@ -161,20 +224,29 @@ set(VSC_WEBUI_DIST "${CMAKE_CURRENT_SOURCE_DIR}/../webui/dist")
 # on VSCEngine leaves those unsealed ("a sealed resource is missing or invalid").
 # A separate ALL target that depends on VSCEngine is guaranteed to run last.
 set(VSC_AUDIO_CAPTURE_MSG "VSC reads the sound of other apps to show their level and to set their volume.")
-# Helper that gives the Mac its own output back when the engine is gone.
-add_executable(vsc-output-guard Source/OutputGuardMain.cpp Source/CoreAudioUtil.cpp)
-target_link_libraries(vsc-output-guard PRIVATE "-framework CoreAudio" "-framework CoreFoundation")
+# Helper that puts the sound back as it was when the engine is gone.
+if(APPLE)
+    add_executable(vsc-output-guard Source/mac/OutputGuardMain.cpp Source/mac/SystemAudio.cpp)
+    target_link_libraries(vsc-output-guard PRIVATE "-framework CoreAudio" "-framework CoreFoundation")
+else()
+    add_executable(vsc-output-guard Source/linux/OutputGuardMain.cpp)
+    target_link_libraries(vsc-output-guard PRIVATE PkgConfig::PIPEWIRE)
+endif()
+target_include_directories(vsc-output-guard PRIVATE Source)
 
 # Looks at plugins in a process of its own, so that a bad one cannot end the sound.
 juce_add_console_app(vsc-plugin-check PRODUCT_NAME "vsc-plugin-check")
-target_sources(vsc-plugin-check PRIVATE Source/PluginCheckMain.cpp Source/AudioUnits.mm)
-target_compile_definitions(vsc-plugin-check PRIVATE JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=1 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+target_include_directories(vsc-plugin-check PRIVATE Source)
+target_sources(vsc-plugin-check PRIVATE Source/PluginCheckMain.cpp ${VSC_AU_SOURCES})
+target_compile_definitions(vsc-plugin-check PRIVATE JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=$<BOOL:${APPLE}> JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
 target_link_libraries(vsc-plugin-check PRIVATE ${VSC_AU_FRAMEWORKS} juce::juce_audio_processors juce::juce_recommended_config_flags
                       juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
-target_link_options(vsc-plugin-check PRIVATE "-Wl,-no_exported_symbols")
+target_link_options(vsc-plugin-check PRIVATE "${VSC_HIDE}")
 
+if(APPLE)
 add_custom_target(VSCEngineFinalize ALL VERBATIM
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:vsc-output-guard> "$<TARGET_BUNDLE_CONTENT_DIR:VSCEngine>/MacOS/"
+    COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/../packaging/icon/VSC.icns" "$<TARGET_BUNDLE_CONTENT_DIR:VSCEngine>/Resources/Icon.icns"
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:VSCEngine>/Helpers"
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:vsc-plugin-check> "$<TARGET_BUNDLE_CONTENT_DIR:VSCEngine>/Helpers/"
     # Bundle the built web UI into Contents/Resources/webui so the app is
@@ -205,14 +277,17 @@ add_custom_target(VSCEngineFinalize ALL VERBATIM
        || /usr/libexec/PlistBuddy -c 'Add :NSAudioCaptureUsageDescription string ${VSC_AUDIO_CAPTURE_MSG}' \"$PLIST\"; \
      codesign --force --sign - \"$<TARGET_BUNDLE_CONTENT_DIR:VSCEngine>/MacOS/vsc-output-guard\" \"$<TARGET_BUNDLE_CONTENT_DIR:VSCEngine>/Helpers/vsc-plugin-check\" \"$<TARGET_BUNDLE_DIR:VSCEngine>\"")
 add_dependencies(VSCEngineFinalize VSCEngine vsc-output-guard vsc-plugin-check)
+else()
+    include(linux.cmake)
+endif()
 
 # ---- Offline tests: DSP without any audio device. Run with ctest. ----
 option(VSC_BUILD_TESTS "Build the offline engine tests" ON)
 if(VSC_BUILD_TESTS)
     enable_testing()
-    add_executable(vsc_dsp_tests tests/dsp_tests.cpp Source/MultiBandEq.cpp Source/SpectrumAnalyzer.cpp Source/Upmix.cpp Source/ClockLock.cpp Source/CoreAudioUtil.cpp)
+    add_executable(vsc_dsp_tests tests/dsp_tests.cpp Source/MultiBandEq.cpp Source/SpectrumAnalyzer.cpp Source/Upmix.cpp Source/Formats.cpp)
     target_compile_definitions(vsc_dsp_tests PRIVATE JUCE_STANDALONE_APPLICATION=1 JUCE_USE_CURL=0)
-    target_link_libraries(vsc_dsp_tests PRIVATE "-framework CoreAudio" juce::juce_dsp juce::juce_recommended_warning_flags)
+    target_link_libraries(vsc_dsp_tests PRIVATE juce::juce_dsp juce::juce_recommended_warning_flags)
     add_test(NAME dsp COMMAND vsc_dsp_tests)
 
     # A real VST3 effect that crashes, hangs or delays on demand, and what hosts it.
@@ -224,10 +299,11 @@ if(VSC_BUILD_TESTS)
     get_target_property(VSC_TEST_EFFECT vsc_test_effect_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
 
     juce_add_console_app(vsc_plugin_tests)
-    target_sources(vsc_plugin_tests PRIVATE tests/plugin_tests.cpp Source/PluginHost.cpp Source/AudioUnits.mm)
-    target_compile_definitions(vsc_plugin_tests PRIVATE JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=1 JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_MODAL_LOOPS_PERMITTED=1)
+    target_include_directories(vsc_plugin_tests PRIVATE Source)
+    target_sources(vsc_plugin_tests PRIVATE tests/plugin_tests.cpp Source/PluginHost.cpp ${VSC_AU_SOURCES})
+    target_compile_definitions(vsc_plugin_tests PRIVATE JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=$<BOOL:${APPLE}> JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_MODAL_LOOPS_PERMITTED=1)
     target_link_libraries(vsc_plugin_tests PRIVATE ${VSC_AU_FRAMEWORKS} juce::juce_audio_processors juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
-    target_link_options(vsc_plugin_tests PRIVATE "-Wl,-no_exported_symbols")
+    target_link_options(vsc_plugin_tests PRIVATE "${VSC_HIDE}")
     add_dependencies(vsc_plugin_tests vsc_test_effect_VST3 vsc-plugin-check)
     get_filename_component(VSC_TEST_EFFECT_DIR "${VSC_TEST_EFFECT}" DIRECTORY)
     add_test(NAME plugin COMMAND vsc_plugin_tests "${VSC_TEST_EFFECT_DIR}" $<TARGET_FILE:vsc-plugin-check>)
@@ -238,8 +314,12 @@ if(VSC_BUILD_TESTS)
     # The real app without audio, on a port and in a settings folder of its own.
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_FOUND)
-        add_executable(vsc_quit_app tests/quit_app.m)
-        target_link_libraries(vsc_quit_app PRIVATE "-framework AppKit")
+        if(APPLE)
+            add_executable(vsc_quit_app tests/quit_app.m)
+            target_link_libraries(vsc_quit_app PRIVATE "-framework AppKit")
+        else()
+            add_executable(vsc_quit_app tests/quit_app.c)
+        endif()
         add_test(NAME server_integration
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/server_integration.py"
                          $<TARGET_FILE:VSCEngine> $<TARGET_FILE:vsc_quit_app> "${VSC_TEST_EFFECT}")

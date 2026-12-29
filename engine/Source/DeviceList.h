@@ -26,9 +26,17 @@ namespace devicelist
     // This returns the name JUCE uses for exactly this device, or empty.
     juce::String juceName (const juce::String& uid, bool input);
 
-    // What the outputs of this device are, as set in Audio MIDI Setup ("Configure
-    // Speakers"): one CoreAudio channel label for each channel, or nothing.
-    std::vector<unsigned> speakerLabels (const juce::String& uid);
+    // Which loudspeaker is on which channel of this device, as set in Audio MIDI Setup
+    // ("Configure Speakers") or given by PipeWire: one Upmix::Role for each channel, -1 for
+    // one that is something else, or that a channel before it already is. Empty: nobody knows.
+    std::vector<int> speakerRoles (const juce::String& uid);
+
+    // The sound system of this computer for JUCE, which opens the devices.
+    std::unique_ptr<juce::AudioIODeviceType> createType();
+    struct Manager : juce::AudioDeviceManager
+    {
+        void createAudioDeviceTypes (juce::OwnedArray<juce::AudioIODeviceType>& list) override { list.add (createType().release()); }
+    };
 
     // Earlier versions left aggregate devices behind when they crashed.
     void removeOldAggregates();

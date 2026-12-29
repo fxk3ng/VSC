@@ -5,6 +5,7 @@ import BrowserPlugin from './BrowserPlugin'
 import { Btn, Check, ConfirmBtn, DbInput, Icon, NumField } from './ui'
 import { AppEntry, BrowserTab, Engine, Role, levels, tabKey } from './useEngine'
 import { useStable } from './usePoll'
+import { isLinux } from './system'
 
 // Which app row a browser extension's tabs belong under. Keys are what the
 // extensions report; values are matched against the app's localised name.
@@ -181,6 +182,7 @@ export default function AppsView({ e }: { e: Engine }) {
   const onRole = useStable(e.setAppRole), onTabRole = useStable(e.setTabRole)
   if (!loaded) return <p className="empty" aria-busy="true">Looking for apps…</p>
   if (!available) return (
+    isLinux(e.remote.platform) ? <p className="empty">The app mixer needs PipeWire, and VSC cannot reach it.</p> :
     <p className="empty">The app mixer needs <b>macOS 14.4</b> or newer and the audio-recording permission. Allow <b>VSC Engine</b> under
       System Settings → Privacy &amp; Security → Screen &amp; System Audio Recording, then start the engine again.</p>)
   const noExtension = Object.keys(BROWSER_APP).filter((k) => !e.tabs.some((b) => b.browser === k && b.current) && apps.some((a) => isBrowser(k, a.name)))
@@ -224,7 +226,8 @@ export default function AppsView({ e }: { e: Engine }) {
       <p>Only what plays is listed. It stays for 10 minutes after its last sound.</p>
       <p>At 0 dB an app plays untouched. At any other volume it runs through VSC.</p>
       <p><b>Ducking:</b> while a <b>Master</b> plays, every <b>Slave</b> gets quieter. Press the lit button again to leave an app out. Apps start as slaves, and their choice is kept. A tab follows its browser until you give it its own role, which lasts until the tab is closed.</p>
-      <p><b>Play and pause:</b> Spotify and Music can be controlled directly. Chrome, Edge, Brave and Safari need View → Developer → “Allow JavaScript from Apple Events”, or the browser plugin. Firefox needs the plugin.</p>
+      <p><b>Play and pause:</b> {isLinux(e.remote.platform) ? 'For every app that the media controls of your desktop show. For single tabs, a browser needs the browser plugin.'
+        : 'Spotify and Music can be controlled directly. Chrome, Edge, Brave and Safari need View → Developer → “Allow JavaScript from Apple Events”, or the browser plugin. Firefox needs the plugin.'}</p>
       <p><b>Mute</b> works for every app and remembers the volume.</p>
     </details>
   </>)

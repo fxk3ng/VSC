@@ -1,10 +1,10 @@
 #include "AppMixerWriter.h"
-#include "CoreAudioUtil.h"
+#include "SystemAudio.h"
 #include "DeviceList.h"
 
 void AppMixerWriter::keepRunning()
 {
-    const auto name = devicelist::juceName (juce::String (coreaudio::loopbackUid()), false);
+    const auto name = devicelist::juceName (juce::String (systemaudio::loopbackUid()), false);
     auto* d = dm.getCurrentAudioDevice();
     const bool ok = active && d != nullptr && d->isPlaying() && name == dm.getAudioDeviceSetup().outputDeviceName;
     const auto now = juce::Time::getMillisecondCounter();

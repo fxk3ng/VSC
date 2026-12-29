@@ -23,9 +23,9 @@ void refuse (httplib::Response& res, int status, const juce::String& why)
     reply (res, o);
 }
 
-ProcessTapManager::DuckSettings duckingFromVar (juce::DynamicObject& o)
+AppMixer::DuckSettings duckingFromVar (juce::DynamicObject& o)
 {
-    ProcessTapManager::DuckSettings ds;
+    AppMixer::DuckSettings ds;
     ds.enabled   = (bool) o.getProperty ("enabled");
     ds.db        = o.hasProperty ("db")        ? (float) (double) o.getProperty ("db")        : 20.0f;
     ds.attackMs  = o.hasProperty ("attackMs")  ? (float) (double) o.getProperty ("attackMs")  : 80.0f;
@@ -37,7 +37,7 @@ ProcessTapManager::DuckSettings duckingFromVar (juce::DynamicObject& o)
     return ds;
 }
 
-juce::var duckingToVar (const ProcessTapManager::DuckSettings& d)
+juce::var duckingToVar (const AppMixer::DuckSettings& d)
 {
     auto list = [] (const std::vector<std::string>& v)
     {
@@ -118,7 +118,7 @@ juce::var rackToVar (EqRack& rack, int numChannels)
 }
 
 //========================= Routing (mixer matrix) ============================
-juce::var routerToVar (Router& r, int numIn, int numOut)
+juce::var routerToVar (Router& r, int numIn, int numOut, int columns)
 {
     const auto c = r.getConfig();
     auto chanObj = [] (float gain, bool phase)
@@ -137,7 +137,7 @@ juce::var routerToVar (Router& r, int numIn, int numOut)
     for (int i = 0; i < Router::kMaxIn; ++i)
     {
         juce::Array<juce::var> row;
-        for (int o = 0; o < Router::kMaxOut; ++o) row.add (c.wire[(size_t) i][(size_t) o]);
+        for (int o = 0; o < columns; ++o) row.add (c.wire[(size_t) i][(size_t) o]);
         matrix.add (row);
     }
 
@@ -221,10 +221,10 @@ void applySwitched (EqRack& rack, const juce::var& v)
     rack.setBypass (off);
 }
 
-// Full persisted/preset state: { eq, routing, [audio] }. Accepts a legacy
+// Full persisted/preset state: { eq, routing, source, [audio] }. Accepts a legacy
 // rack-only object. Audio format is saved only in the on-disk state (not presets).
 // `room` only in the on-disk state: a preset must not bring along another room.
-juce::String fullStateJson (AudioEngine& e, bool includeAudio, const juce::var& room)
+juce::String fullStateJson (AudioEngine& e, bool includeAudio, const juce::var& source, const juce::var& room)
 {
     juce::DynamicObject::Ptr root = new juce::DynamicObject();
     auto rack = [includeAudio] (EqRack& r, int channels)
@@ -236,8 +236,9 @@ juce::String fullStateJson (AudioEngine& e, bool includeAudio, const juce::var& 
     root->setProperty ("eq",        rack (e.getEq(), e.getNumOutputChannels()));
     root->setProperty ("routing",   routerToVar (e.getRouter(), Router::kMaxIn, e.getNumRouterOutputs()));
     root->setProperty ("eqIn",      rack (e.getInput().getEq(), e.getInput().getNumInputChannels()));
-    root->setProperty ("routingIn", routerToVar (e.getInput().getRouter(), Router::kMaxIn, Router::kMaxOut));
+    root->setProperty ("routingIn", routerToVar (e.getInput().getRouter(), Router::kMaxIn, InputEngine::kMaxOut, InputEngine::kMaxOut));
 
+    root->setProperty ("source", source);
     if (room.isObject()) root->setProperty ("room", room);
 
     // Presets stay portable: devices and per-app gains belong to this machine and

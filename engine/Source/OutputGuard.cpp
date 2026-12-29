@@ -1,5 +1,5 @@
 #include "OutputGuard.h"
-#include "CoreAudioUtil.h"
+#include "SystemAudio.h"
 
 #include <cerrno>
 #include <csignal>
@@ -15,12 +15,12 @@ void OutputGuard::restoreVirtualOutput (const std::string& noteFile)
 {
     std::ifstream f (noteFile);
     std::string what, uid;
-    const auto loopback = coreaudio::loopbackDevice();
+    const auto loopback = systemaudio::loopbackDevice();
     while (loopback != 0 && std::getline (f, what, ' ') && std::getline (f, uid))
     {
         const bool alerts = what == "alerts";
-        if (coreaudio::uid (coreaudio::defaultOutput (alerts)) == uid)
-            coreaudio::setDefaultOutput (loopback, alerts);
+        if (systemaudio::uid (systemaudio::defaultOutput (alerts)) == uid)
+            systemaudio::setDefaultOutput (loopback, alerts);
     }
     ::unlink (noteFile.c_str());
 }
@@ -33,7 +33,11 @@ void OutputGuard::start (const std::string& helper, const std::string& loopbackU
     if (::pipe (fds) != 0) return;
     ::fcntl (fds[0], F_SETFD, FD_CLOEXEC);      // no other child may keep the pipe open
     ::fcntl (fds[1], F_SETFD, FD_CLOEXEC);
+   #if __APPLE__
     ::fcntl (fds[1], F_SETNOSIGPIPE, 1);
+   #else
+    std::signal (SIGPIPE, SIG_IGN);             // a write to a helper that is gone just fails
+   #endif
 
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init (&actions);

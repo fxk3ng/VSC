@@ -11,6 +11,7 @@ import { Btn, Tabs } from './ui'
 import { nameOfBus } from './speakerSetup'
 import type { Engine, Rack, Tab } from './useEngine'
 import { useStages } from './useStages'
+import { UNDO_KEY } from './system'
 
 // Everything that shapes the sound on its way to the output. On top the signal
 // chain: what is loaded, and whether it is on. Below, the part that is open:
@@ -51,7 +52,7 @@ export default function EqView({ e }: { e: Engine }) {
       <div className="tools head">
         <Tabs label={title} value={e.tab} onPick={e.setTab} from="or load" options={tabs.map((t) => [t, TABS[t][0], t === 'database' ? (phones ? 'Measured headphones from AutoEq' : 'Measured loudspeakers from Spinorama') : TABS[t][1]] as const)} />
         <div className="acts"><Btn look="plain" disabled={!any(room ? e.rackRoom : e.rackOut)} onClick={() => st.clear(room ? 'room' : 'out')} title="Takes the filters out. Undo brings them back">Remove correction</Btn>
-        <Btn onClick={e.undo} disabled={!e.canUndo} title="Undo the last change to the sound (⌘Z)">Undo</Btn>
+        <Btn onClick={e.undo} disabled={!e.canUndo} title={`Undo the last change to the sound (${UNDO_KEY})`}>Undo</Btn>
         {!room && <SavePreset e={e} />}</div>
       </div>
       <div role="tabpanel" aria-label={`${title}: ${TABS[e.tab][0]}`}>

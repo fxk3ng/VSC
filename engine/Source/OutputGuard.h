@@ -14,6 +14,11 @@
 // engine can put the Mac back on the virtual device.
 //
 // Nothing is touched if the Mac was not playing into the virtual device.
+//
+// On Linux the virtual device belongs to the engine. When that ends, it is gone, and the
+// session manager moves the apps to the output that was there before, or back when it
+// returns. What stays are the volumes that the app mixer gave to the streams of the apps:
+// there the helper (linux/OutputGuardMain.cpp) takes those back.
 //==============================================================================
 class OutputGuard
 {

@@ -8,25 +8,26 @@ import { useSteps } from './useSteps'
 // each is connected, its level and distance, the crossover and the upmix. The engine
 // keeps the setup of each output; this shows it and passes on what was changed.
 
-export type Role = 'L' | 'R' | 'C' | 'Sub' | 'Ls' | 'Rs' | 'Lb' | 'Rb' | 'Tl' | 'Tr'
+export type Role = 'L' | 'R' | 'C' | 'Sub' | 'Ls' | 'Rs' | 'Lb' | 'Rb' | 'Tl' | 'Tr' | 'Tbl' | 'Tbr' | 'Tml' | 'Tmr' | 'Lw' | 'Rw'
 export type Bus = (Role | null)[]                       // the signals in the order of Routing and their meters. null: nobody
 export type Out = { channel: number; plays: Role[] }    // a channel of the output, in the order of EQ and its meters
 export type Speaker = { role: Role; wires: number[]; level: number; phase: boolean; distance: number; cut: number; placed: boolean }     // wires: the channels it goes to. cut: Hz, 0 = full range, -1 = the common crossover
 export type Sub = { channel: number; level: number; delay: number; phase: boolean; back: boolean }        // one of the subwoofers, on top of what Sub has
 export type Wires = Partial<Record<Role, number[]>>
 export const OFF_DB = -60                               // a level from here on down is silence
-export type Layout = '2' | '3' | '4' | '5' | '7' | '5+2'
+export type Layout = '2' | '3' | '4' | '5' | '7' | '5+2' | '5+4' | '7+2' | '7+4' | '9+4' | '9+6'       // around you, and above
 export type Setup = { upmix: boolean; layout: Layout; sub: boolean; centre: number; surround: number; even: boolean; evenDb?: number; crossover: number; solo: Role | null
   outputs: number; shared: boolean; custom: boolean; delayMs: number; speakers: Speaker[]; subs: Sub[]; bus: Bus; outs: Out[]; place?: string }
 type Kept = 'layout' | 'sub' | 'centre' | 'surround' | 'even' | 'crossover'
 export type Change = Partial<Pick<Setup, Kept | 'upmix' | 'solo'>> & { speakers?: ({ role: Role } & Partial<Speaker>)[]; subs?: ({ channel: number } & Partial<Sub>)[]; wires?: Wires | null }     // wires null: as it fits the output
 
-export const NAMES: Record<Role, string> = { L: 'Left', R: 'Right', C: 'Centre', Sub: 'Subwoofer', Ls: 'Surround left', Rs: 'Surround right', Lb: 'Back left', Rb: 'Back right', Tl: 'Top left', Tr: 'Top right' }
-export const LAYOUTS: Layout[] = ['3', '4', '5', '7', '5+2']
-export const layoutName = (l: Layout, sub: boolean) => `${l[0]}.${sub ? 1 : 0}${l.slice(1)}`       // 5.1+2
+export const NAMES: Record<Role, string> = { L: 'Left', R: 'Right', C: 'Centre', Sub: 'Subwoofer', Ls: 'Surround left', Rs: 'Surround right', Lb: 'Back left', Rb: 'Back right', Tl: 'Top left', Tr: 'Top right',
+  Tbl: 'Top back left', Tbr: 'Top back right', Tml: 'Top middle left', Tmr: 'Top middle right', Lw: 'Wide left', Rw: 'Wide right' }
+export const LAYOUTS: Layout[] = ['3', '4', '5', '5+2', '5+4', '7', '7+2', '7+4', '9+4', '9+6']
+export const layoutName = (l: Layout, sub: boolean) => `${l[0]}.${sub ? 1 : 0}${l.slice(1).replace('+', '.')}`       // 5.1.2
 export const rolesOf = (l: Layout, sub: boolean): Role[] => ['L', 'R', ...(l === '4' || l === '2' ? [] : ['C'] as const), ...(sub ? ['Sub'] as const : []), ...(l === '3' || l === '2' ? [] : ['Ls', 'Rs'] as const),
-  ...(l === '7' ? ['Lb', 'Rb'] as const : l === '5+2' ? ['Tl', 'Tr'] as const : [])]
-export const nameOfBus = (bus: Bus) => { const n = bus.filter((r) => r && r !== 'Sub' && r[0] !== 'T').length; return n ? layoutName(`${n}${bus.includes('Tl') ? '+2' : ''}` as Layout, bus.includes('Sub')) : '' }
+  ...(l[0] >= '7' ? ['Lb', 'Rb'] as const : []), ...(l[0] === '9' ? ['Lw', 'Rw'] as const : []), ...(l[1] ? ['Tl', 'Tr'] as const : []), ...(l[2] === '6' ? ['Tml', 'Tmr'] as const : []), ...(l[2] >= '4' ? ['Tbl', 'Tbr'] as const : [])]
+export const nameOfBus = (bus: Bus) => { const n = bus.filter((r) => r && r !== 'Sub' && r[0] !== 'T').length, top = bus.filter((r) => r?.[0] === 'T').length; return n ? layoutName(`${n}${top ? `+${top}` : ''}` as Layout, bus.includes('Sub')) : '' }
 export const cutOf = (u: Setup, r: Role) => { const c = u.speakers.find((s) => s.role === r)?.cut ?? -1; return c < 0 ? u.crossover : c }
 
 const about = (c: Change) => Object.keys(c).sort().join() + [...(c.speakers ?? []), ...(c.subs ?? [])].map((s) => Object.keys(s).sort().join() + ('role' in s ? s.role : s.channel)).join()

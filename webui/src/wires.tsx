@@ -14,9 +14,9 @@ export const oneToOne = (rows: number, cols: number, place = (o: number) => o) =
 export const toStereo = (sides: Side[], cols: number) => grid(sides.length, cols, (i, o) => (o === 0 && 'LC'.includes(sides[i] ?? '-')) || (o === Math.min(1, cols - 1) && 'RC'.includes(sides[i] ?? '-')))
 
 // Lit while the wires are like that. few: there is not an output for each. stereo: only for more than two loudspeakers.
-export default function WireButtons({ now, one, stereo, few, disabled, onPick }: { now: Wires; one: Wires; stereo?: Wires; few?: boolean; disabled?: boolean; onPick: (w: Wires) => void }) {
+export default function WireButtons({ now, one, stereo, few, disabled, onPick, why }: { now: Wires; one: Wires; stereo?: Wires; few?: boolean; disabled?: boolean; onPick: (w: Wires) => void; why?: string }) {
   const same = (w: Wires) => w.every((r, i) => r.every((on, o) => on === !!now[i]?.[o]))
-  const button = (text: string, title: string, w: Wires, off?: boolean) => <Btn on={!disabled && same(w)} disabled={disabled || off} title={title} onClick={() => { if (!same(w)) onPick(w) }}>{text}</Btn>
+  const button = (text: string, title: string, w: Wires, off?: boolean) => <Btn on={!disabled && same(w)} disabled={disabled || off} title={disabled && why ? why : title} onClick={() => { if (!same(w)) onPick(w) }}>{text}</Btn>
   return <div className="group" role="group" aria-label="All wires">
     {button('1:1', few ? 'There are fewer outputs than signals' : '1 to 1, 2 to 2, 3 to 3 and so on', one, few)}
     {stereo && button('All to L/R', 'Left ones to the left, right ones to the right, the centre to both. The subwoofer channel stays out', stereo)}

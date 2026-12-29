@@ -10,7 +10,7 @@
 #include "OutputGuard.h"
 #include "SpectrumAnalyzer.h"
 #include "InputEngine.h"
-#include "ProcessTapManager.h"
+#include "AppMixer.h"
 #include "AppMixerWriter.h"
 #include "BassManager.h"
 #include "FeedbackGuard.h"
@@ -19,6 +19,7 @@
 #include "MeasureTool.h"
 #include "PluginHost.h"
 #include "SignalPatch.h"
+#include "SourceMix.h"
 #include "SpeakerNoise.h"
 #include "Upmix.h"
 #include <functional>
@@ -76,7 +77,7 @@ public:
     std::function<void(const juce::String&)> onOutputChanged;
     // Channels of the output bus: those of the device, 2 if it plays on one pair, or those in the list of the plan.
     int getNumOutputChannels() const { return outputPatch.busChannels (currentPhysOutChannels.load()); }
-    // Where the router leads to: the same, or a signal for each loudspeaker.
+    // Where the wires of the router lead to: the same, or a signal for each loudspeaker.
     int getNumRouterOutputs() const { const auto p = outputPatch.get(); return ! p.signals ? getNumOutputChannels() : p.layout == Upmix::two ? 2 : Upmix::shape (p.layout, p.sub).count; }
 
     // The channels of the open device to play on, and whether there is a signal for each
@@ -88,6 +89,11 @@ public:
     std::function<OutputPatch::Plan(const juce::String& uid)> chooseOutputPlan;
     Upmix& getUpmix() { return upmix; }
     SignalPatch& getSignalPatch() { return signalPatch; }
+    // How the channels of a source with a known format get to the signals; to be set in front of the plan
+    // that it is made for. channels: what each of them carries (Formats.h), -1: nothing. The
+    // microphone is kept from all that it plays.
+    void setSourceMix (const SourceMix::Config&, const std::array<int, Router::kMaxIn>& channels);
+    float getSourceDb() const { return sourceMix.getDb(); }          // what "same loudness" adds
     BassManager& getBass() { return bass; }                          // both belong to the plan
     SpeakerNoise& getNoise() { return noise; }
 
@@ -105,7 +111,7 @@ public:
     InputEngine& getInput() { return input; }
 
     // Per-application mixer (CoreAudio process taps). Monitoring only in Phase A.
-    ProcessTapManager& getAppMixer() { return appMixer; }
+    AppMixer& getAppMixer() { return appMixer; }
     FeedbackGuard& getFeedbackGuard() { return feedbackGuard; }
     MeasureTool& getMeasure() { return measure; }
     PluginHost& getPlugins() { return plugins; }
@@ -152,7 +158,10 @@ public:
 private:
     void updateMicBlock (const Router::Config* coming = nullptr);
     void takePlan (const OutputPatch::Plan&);
-    std::atomic<int> directSignals { 0 };                         // that the channels of the virtual device lead to directly
+    void nameChannels (bool named);                               // of the virtual device, after what they carry
+    std::array<int, Router::kMaxIn> carried {};                   // guarded by micBlockMtx, like the next two
+    SourceMix::Gains mixNow {}, mixBefore {};                     // what the source plays now, without a mix nothing, and what may still fade out
+    bool mixed = false;
     std::atomic<bool> micMonitoring { false };
     std::mutex micBlockMtx;
 
@@ -183,18 +192,19 @@ private:
     void publish();                                               // refresh DeviceState, report a changed output
     juce::String pickDefaultOutputUid();
 
-    juce::AudioDeviceManager deviceManager;
+    devicelist::Manager deviceManager;
     ClockLock clockLock;               // runs the virtual device at the output's speed
     OutputGuard outputGuard;           // gives the Mac its own output back when we are gone
     Router router;
     PluginSlot plugin;                 // before the EQ: what corrects the loudspeakers stays next to them
     EqRack eq, roomEq;
     InputEngine input;
-    ProcessTapManager appMixer;
+    AppMixer appMixer;
     AppMixerWriter appWriter { appMixer };   // writes the per-app mix back into VSC
     MonitorStage monitor;              // mono / dim / mute
     FeedbackGuard feedbackGuard;       // output feedback/howl protection + limiter
     OutputPatch outputPatch;           // the channels of the device it all goes to
+    SourceMix sourceMix;               // in the place of the router's wires, for a source with a format
     Upmix upmix;                       // left and right to more loudspeakers, after the plugin, before their EQ
     BassManager bass;                  // from the signals to the one for the subwoofers
     SignalPatch signalPatch;           // from the signals to the channels of the output

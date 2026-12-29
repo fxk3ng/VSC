@@ -21,7 +21,7 @@
 class SignalPatch
 {
 public:
-    static constexpr int kSignals = 8, kMax = OutputPatch::kMaxBus;       // kMax: outputs
+    static constexpr int kSignals = 16, kMax = OutputPatch::kMaxBus;      // kMax: outputs
     static constexpr float maxDelayMs = 80.0f;              // a room of 10 m for the subwoofers at the back, and what others need to wait for a slow one
     using Gains = std::array<std::array<float, kMax>, kSignals>;           // [signal][output]
 

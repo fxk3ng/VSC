@@ -2,6 +2,7 @@
 #include "ControlServer.h"
 #include "ControlJson.h"
 #include "HttpGuard.h"
+#include "Platform.h"
 #include <httplib.h>
 
 void ControlServer::addMeasureRoutes()
@@ -11,7 +12,7 @@ void ControlServer::addMeasureRoutes()
     auto onThisMac = [] (const httplib::Request& req, httplib::Response& res)
     {
         if (httpguard::isLoopbackAddress (req.remote_addr)) return true;
-        refuse (res, 403, "Measure on the Mac itself.");
+        refuse (res, 403, juce::String ("Measure on the ") + platform::computer + " itself.");
         return false;
     };
 

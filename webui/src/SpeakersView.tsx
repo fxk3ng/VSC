@@ -5,13 +5,15 @@ import { usePoll } from './usePoll'
 import SystemSetup from './SystemSetup'
 import { Btn, Check, Choice, Icon, NumField, Switch, Tabs } from './ui'
 import { Bus, layoutName, LAYOUTS, NAMES, OFF_DB, Role, rolesOf, Sub, Wires, wiresOf } from './speakerSetup'
+import { useLimited } from './SourceBar'
 import type { Engine } from './useEngine'
+import { isLinux, UNDO_KEY } from './system'
 
 // The loudspeakers around the seat, seen from above. A click opens one; what it
 // plays, where and how loud is set beside the drawing.
-const ANGLE: Record<Role, number> = { L: -30, R: 30, C: 0, Sub: -62, Ls: -110, Rs: 110, Lb: -145, Rb: 145, Tl: -48, Tr: 48 }
-const spot = (r: Role, seven: boolean) => {
-  const a = (seven && (r === 'Ls' || r === 'Rs') ? Math.sign(ANGLE[r]) * 95 : ANGLE[r]) * Math.PI / 180, far = r[0] === 'T' ? 21 : 41
+const ANGLE: Record<Role, number> = { L: -30, R: 30, C: 0, Sub: -62, Ls: -110, Rs: 110, Lb: -145, Rb: 145, Tl: -48, Tr: 48, Tml: -90, Tmr: 90, Tbl: -132, Tbr: 132, Lw: -62, Rw: 62 }
+const spot = (r: Role, seven: boolean, wide: boolean) => {
+  const a = (wide && r === 'Sub' ? 180 : seven && (r === 'Ls' || r === 'Rs') ? Math.sign(ANGLE[r]) * 95 : ANGLE[r]) * Math.PI / 180, far = r[0] === 'T' ? 21 : 41
   return { x: 50 + far * Math.sin(a), y: 50 - far * Math.cos(a) }
 }
 
@@ -33,17 +35,14 @@ const CUTS = [40, 50, 60, 70, 80, 90, 100, 110, 120, 150, 200]
 export default function SpeakersView({ e }: { e: Engine }) {
   const { state: u, change, error, noise } = e.setup, box = useRef<HTMLDivElement>(null), [sel, setSel] = useState<Role>('C')
   const roles = u ? rolesOf(u.layout, u.sub) : [], open = roles.includes(sel) ? sel : 'L'
-  // With the upmix as loud as stereo, loud music can reach the limiter. The engine says so only for that moment.
-  const [full, setFull] = useState(0), limits = !e.feedback.active && e.feedback.reductionDb < -0.5
-  useEffect(() => { if (limits) setFull(Date.now()) }, [e.feedback])
-  useEffect(() => { if (!full) return; const t = setTimeout(() => setFull(0), 8000); return () => clearTimeout(t) }, [full])
+  const full = useLimited(e)
   const [check, setCheck] = useState(false), [asked, setAsked] = useState<Role | null>(null), [lit, setLit] = useState<Role | null>(null)
   useEffect(() => { if (u && !roles.includes(sel)) setSel('L') }, [u?.layout, u?.sub])
   useEffect(() => { if (!lit) return; const t = setTimeout(() => setLit(null), NOISE_MS); return () => clearTimeout(t) }, [lit])
   if (!u) return <p className="empty">Loading…</p>
 
   // many: more than two loudspeakers. plain: two, and nothing to set up between them.
-  const many = e.listening.now === 'multichannel', plain = !many && !u.sub, upmix = many && u.upmix
+  const many = e.listening.now === 'multichannel', plain = !many && !u.sub, upmix = many && u.upmix, { said, state: src } = e.source, makes = (r: Role) => upmix && (!said || !!src!.made.includes(r))
   const s = u.speakers.find((x) => x.role === open)!, device = e.devices.find((d) => d.uid === e.output), quiet = lit ?? u.solo
   const wires = (r: Role) => u.speakers.find((x) => x.role === r)!.wires, bass = u.sub && wires('Sub').length > 0, several = u.subs.length > 1
   const set = (c: object) => change({ speakers: [{ role: open, ...c }] })
@@ -73,7 +72,7 @@ export default function SpeakersView({ e }: { e: Engine }) {
         : <Choice label="Layout" value={u.sub ? 'sub' : 'two'} options={[['two', '2.0', 'Left and right'], ['sub', '2.1', 'Left, right and one or more subwoofers']]} onPick={(v) => change({ sub: v === 'sub' })} />}
       {many && <Btn on={u.sub} onClick={() => change({ sub: !u.sub })}>Subwoofer</Btn>}
       <span className="grow" />
-      <Btn onClick={e.setup.undo} disabled={!e.setup.canUndo} title="Undo the last change (⌘Z)">Undo</Btn>
+      <Btn onClick={e.setup.undo} disabled={!e.setup.canUndo} title={`Undo the last change (${UNDO_KEY})`}>Undo</Btn>
     </div>
     {error && <div className="note" role="alert">{error} <Btn look="small" onClick={e.setup.clearError}>OK</Btn></div>}
     {!plain && <div className="tools head"><Tabs label="Set up" value={e.setupFrom.tab} onPick={(tab) => e.setSetupFrom((s) => ({ ...s, tab }))} options={[['edit', 'By hand', 'Set everything yourself'], ['measured', 'From a measurement', 'Levels, distances and bass from a measurement of all loudspeakers']]} /></div>}
@@ -84,7 +83,7 @@ export default function SpeakersView({ e }: { e: Engine }) {
           <svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="41" />{roles.some((r) => r[0] === 'T') && <circle cx="50" cy="50" r="21" strokeDasharray="1.4 1.4" />}
             <g className="seat"><circle cx="50" cy="50" r="3" /><path d="M48.6 47.2l1.4 -1.8l1.4 1.8" /></g></svg>
           {roles.map((r) => {
-            const { x, y } = spot(r, u.layout === '7'), c = wires(r), on = c.length > 2 ? `${c.length} ch` : c.join('+') || '–'
+            const { x, y } = spot(r, u.layout[0] >= '7', u.layout[0] === '9'), c = wires(r), on = c.length > 2 ? `${c.length} ch` : c.join('+') || '–'
             return <button type="button" key={r} className={`speaker ${quiet && quiet !== r ? 'quiet' : ''} ${quiet === r ? 'alone' : ''} ${r[0] === 'T' ? 'top' : ''}`} aria-pressed={r === open} aria-label={NAMES[r]} title={`${NAMES[r]}, ${c.length ? `channel ${c.join(', ')}` : 'not connected'}`}
               style={{ left: `${x}%`, top: `${y}%` }} onClick={() => pick(r)}><strong>{r}</strong><span className="dim">{on}</span><i><i data-m={r} /></i></button>
           })}
@@ -94,11 +93,11 @@ export default function SpeakersView({ e }: { e: Engine }) {
       </div>
       {plain ? <div><h3>Left and right</h3><p>They play directly. Correct them in EQ, connect and balance them in Routing.</p><p className="hint">With a subwoofer (2.1), its crossover, levels and distances are set here.</p></div> : <div>
         {many && <><h3 className="line">Upmix<Switch label="Upmix on" title="Switch it off to hear the difference (B)" on={u.upmix} onChange={(v) => change({ upmix: v })} /></h3>
-          <Slide name="Centre" title="How much of what both sides share, such as voices, moves into the centre" unit="%" min={0} max={100} step={1} value={Math.round(u.centre * 100)} disabled={!upmix || u.layout === '4'} onSet={(v) => change({ centre: v / 100 })} />
-          <Slide name="Surround" title="How much room sound moves to the sides, the back and the top" unit="%" min={0} max={200} step={1} value={Math.round(u.surround * 100)} disabled={!upmix || u.layout === '3'} onSet={(v) => change({ surround: v / 100 })} />
-          <div className="line even"><Check on={u.even} disabled={!upmix} onChange={(even) => change({ even })} title="Switching the upmix on and off then changes the sound, but not the loudness">As loud as stereo</Check>
-            <b title="How much louder VSC plays the upmix for that">{upmix && u.even && u.evenDb !== undefined ? `${u.evenDb > 0 ? '+' : ''}${u.evenDb.toFixed(1)} dB` : ''}</b></div>
-          <p className="hint" role="status">{upmix && u.even && full ? 'The loudest peaks get turned down now. Lower the volume a little.' : upmix ? `Makes every channel from stereo. The sound is ${Math.round(u.delayMs)} ms late.` : 'Apps play each channel as it is, and stereo stays in front. For 5.1 or 7.1 films, set that up for VSC in Audio MIDI Setup.'}</p></>}
+          <Slide name="Centre" title="How much of what both sides share, such as voices, moves into the centre" unit="%" min={0} max={100} step={1} value={Math.round(u.centre * 100)} disabled={!makes('C')} onSet={(v) => change({ centre: v / 100 })} />
+          <Slide name="Surround" title="How loud the room sound plays from the sides and the back. The top follows" unit="%" min={0} max={200} step={1} value={Math.round(u.surround * 100)} disabled={!makes('Ls') && !makes('Tl')} onSet={(v) => change({ surround: v / 100 })} />
+          <div className="line even"><Check on={u.even} disabled={!upmix && !said} onChange={(even) => change({ even })} title={said ? 'As loud as the source on loudspeakers of its own, in ITU-R BS.1770' : 'Switching the upmix on and off then changes the sound, but not the loudness'}>{said ? `As loud as ${src!.format}` : 'As loud as stereo'}</Check>
+            <b title="What VSC adds for that">{(upmix || said) && u.even && u.evenDb !== undefined ? `${u.evenDb > 0 ? '+' : ''}${u.evenDb.toFixed(1)} dB` : ''}</b></div>
+          <p className="hint" role="status">{(upmix || said) && u.even && full ? 'The loudest peaks get turned down now. Lower the volume a little.'  : said ? `${upmix && src!.made.length ? `Adds what ${src!.format} does not have: ${src!.made.join(', ')}` : upmix ? `${src!.format} has all of these, so nothing is added` : `${src!.format} is mixed to these loudspeakers`}. The format is set in Routing.` : upmix ? `Makes every channel from stereo. The sound is ${Math.round(u.delayMs)} ms late.` : `Apps play each channel as it is, and stereo stays in front.${isLinux(e.remote.platform) ? '' : ' For 5.1 or 7.1 films, set that up for VSC in Audio MIDI Setup.'}`}</p></>}
         <h3>Bass</h3>
         <Slide name="Crossover" title={bass ? 'Below this, the subwoofer plays' : 'Below this, only left and right play'} unit="Hz" min={40} max={200} step={5} value={Math.max(40, Math.round(u.crossover))} disabled={!bass && !upmix} onSet={(v) => change({ crossover: v })} />
         <p className="hint">{bass ? `Bass goes to the subwoofer${several ? 's' : ''}.` : `${u.sub ? 'The subwoofer is not connected, so ' : ''}${upmix ? 'bass stays in left and right.' : 'every loudspeaker plays its own bass.'}`.replace(/^./, (c) => c.toUpperCase())}</p>

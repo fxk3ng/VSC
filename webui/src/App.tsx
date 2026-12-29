@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { post } from './api'
 import AppsView from './AppsView'
 import Crash from './Crash'
 import EqView from './EqView'
@@ -12,6 +13,7 @@ import Tour from './Tour'
 import { Btn } from './ui'
 import SignalRouting, { PlainRouting } from './SignalRouting'
 import SpeakersView from './SpeakersView'
+import { inWindow, isLinux } from './system'
 import { useEngine } from './useEngine'
 import Zoom from './Zoom'
 
@@ -28,6 +30,14 @@ addEventListener('selectstart', (e) => { if (pulling) e.preventDefault() })
 export default function App() {
   const e = useEngine(), [tour, setTour] = useState(false)
   const { monitor, feedback, connected } = e
+  // The menu of a Mac quits an app. On Linux its own window has to take the key.
+  const quits = inWindow && isLinux(e.remote.platform)
+  useEffect(() => {
+    if (!quits) return
+    const h = (k: KeyboardEvent) => { if (k.ctrlKey && !k.shiftKey && !k.altKey && k.key.toLowerCase() === 'q') { k.preventDefault(); post('/api/window', { do: 'quit' }).catch(() => {}) } }
+    addEventListener('keydown', h)
+    return () => removeEventListener('keydown', h)
+  }, [quits])
   const open = e.devices.find((d) => d.uid === e.output), device = open && e.playsOn
   const rate = e.audio.sampleRate ? `, ${+(e.audio.sampleRate / 1000).toFixed(1)} kHz` : ''
   const state = connected ? (device ? device + rate : 'Connected') : connected === null ? 'Connecting' : e.unpaired ? 'Not paired' : 'Engine not running'
@@ -58,7 +68,7 @@ export default function App() {
       <Zoom />
     </header>
 
-    {connected === false && e.unpaired && <div className="note bad" role="alert"><b>This device is not paired any more.</b> Open the new pairing link: on the Mac, in Settings &gt; Other devices.</div>}
+    {connected === false && e.unpaired && <div className="note bad" role="alert"><b>This device is not paired any more.</b> Open the new pairing link: on the computer that runs VSC, in Settings &gt; Other devices.</div>}
     {connected === false && !e.unpaired && <div className="note bad" role="alert"><b>The VSC engine is not running.</b> Changes made here have no effect. Open the VSC Engine app; this page reconnects by itself.</div>}
     {e.remote.notice && <div className="note" role="status">{e.remote.notice}</div>}
     {e.problem && <div className="note" role="alert">{e.problem} <Btn look="small" onClick={() => e.setProblem('')}>OK</Btn></div>}

@@ -1,8 +1,6 @@
-#include "ProcessTapManager.h"
-#include "CoreAudioUtil.h"
-#include "PeakMeter.h"
+#include "AppMixerCore.h"
+#include "SystemAudio.h"
 #include "SharedList.h"
-#include "TabLevels.h"
 #include "StereoRing.h"
 
 #import <AppKit/AppKit.h>
@@ -43,7 +41,7 @@ namespace
 
     NSString* vscOutputUID()
     {
-        const auto uid = coreaudio::loopbackUid();
+        const auto uid = systemaudio::loopbackUid();
         return uid.empty() ? nil : [NSString stringWithUTF8String:uid.c_str()];
     }
 
@@ -149,26 +147,12 @@ namespace
 }
 
 //==============================================================================
-struct ProcessTapManager::Impl
+struct Taps : AppMixer::Impl
 {
-    struct Entry
+    // A single CATapDescription covers all processes of an app, so this is one tap, one ring.
+    struct Tap : Entry
     {
-        // One app, potentially SEVERAL audio-producing processes (browsers render
-        // audio in helper processes). A single CATapDescription covers them all,
-        // so this stays one tap, one ring, one fader — one row in the mixer.
         std::vector<AudioObjectID> processIDs;
-        int pid = 0;                                   // owning app's pid = stable public id
-        std::string name, icon, bundleId;
-        PeakMeter meter;                            // what the user sees
-        std::atomic<float> energy { 0.0f };         // mean square, for the tabs of a browser (TabLevels.h)
-        float average = 0;                          // IOProc only: the same, but not late
-        std::atomic<float> level { 0.0f };          // falls much faster: decides when a master is quiet
-        std::atomic<double> heardAt { 0.0 };        // meterClock: last sound, or last time its output ran
-        std::atomic<float> gain  { 1.0f };          // user fader
-        std::atomic<float> duck  { 1.0f };          // ducking multiplier (1 = none)
-        std::atomic<bool>  isTrigger { false };     // master: its audio ducks the slaves
-        std::atomic<bool>  isExempt  { false };     // neither master nor slave
-        std::atomic<bool>  controlled { false };
         std::atomic<bool>  swapPending { false };   // a tap rebuild is already queued
         int tapChannels = 2;
         AudioObjectID tapID = 0;
@@ -176,58 +160,27 @@ struct ProcessTapManager::Impl
         AudioDeviceIOProcID ioProc = nullptr;
         StereoRing ring;                               // producer: this app's tap IOProc
         float lastGain = 1.0f;                         // IOProc only: gain at the end of the last block
-        double lastBlock = 0;                          // IOProc only
     };
+    static std::shared_ptr<Tap> tapOf (const std::shared_ptr<Entry>& e) { return std::static_pointer_cast<Tap> (e); }
 
-    bool available = false;
     // Taps are started and torn down on this queue, one after the other, never on
     // a thread that delivers audio: AudioDeviceStop() waits until the IOProc has
     // returned. The IOProcs themselves run on CoreAudio's own real-time threads.
     dispatch_queue_t ctlQueue = nullptr;
     std::atomic<bool> writerRunning { false };         // someone plays what we put in the rings
     std::atomic<bool> shuttingDown { false };
-    std::mutex mtx;                                    // guards `entries` (snapshot for getApps)
-    std::vector<std::shared_ptr<Entry>> entries;
-    std::string lastKey;
+    std::string lastKey;                               // under mtx
     std::map<std::string, std::string> iconCache;      // worker only, by bundle ID
-    std::thread worker;
+    std::thread worker, duckWorker;
     std::atomic<bool> running { false };
 
     // What the audio thread mixes. It never waits for it: a lock that is held for a
     // moment, while the fader of one app crosses 0 dB, would be a gap in all others.
-    SharedList<Entry> mix;
-
-    // The one table of app gains, keyed by bundle ID: loaded from disk, kept up to
-    // date by every fader move, and what is saved. An app that starts later, or
-    // again, gets its gain from here.
-    std::mutex savedMtx;
-    std::map<std::string, float> savedGains;
-
-    // Cross-app ducking. Masters (triggers) duck every app that is not exempt
-    // by `duckLin` while they produce audio (peak above `threshold`), held for
-    // `holdMs` after they fall quiet so speech gaps do not pump. The gain change
-    // is a smooth ramp, applied via each entry's `duck` multiplier.
-    struct DuckConfig
-    {
-        bool  enabled   = false;
-        float duckLin   = 0.1f;    // -20 dB
-        float attackMs  = 80.0f;
-        float releaseMs = 400.0f;
-        float threshold = 0.02f;   // trigger "is making sound" peak level
-        float holdMs    = 400.0f;
-    };
-    std::mutex duckMtx;
-    DuckConfig duckCfg;
-    std::set<std::string> triggerBundles, exemptBundles;
-    struct Browser { double byTabUntil = 0, masterUntil = 0; };
-    std::map<std::string, Browser> tabBrowsers;      // by bundle prefix
-    std::thread duckWorker;
-    double triggerActiveUntil = 0;   // these four under duckMtx
-
+    SharedList<Tap> mix;
     std::mutex mixMtx;                                 // guards mixList (control side only)
-    std::vector<std::shared_ptr<Entry>> mixList;       // controlled apps to mix into the output
+    std::vector<std::shared_ptr<Tap>> mixList;         // controlled apps to mix into the output
 
-    Impl()
+    Taps()
     {
         if (@available (macOS 14.4, *)) available = std::getenv ("VSC_TEST_NO_AUDIO") == nullptr;
         if (available)
@@ -243,12 +196,12 @@ struct ProcessTapManager::Impl
         }
     }
 
-    ~Impl() { shutdown(); }
+    ~Taps() override { shutdown(); }
 
     // Deterministic teardown. Safe to call twice, and safe to call while audio is
     // playing — which is the point: the old destructor tore taps down via
     // dispatch_sync onto the IOProc queue and deadlocked the main thread on quit.
-    void shutdown()
+    void shutdown() override
     {
         if (shuttingDown.exchange (true)) return;      // idempotent
 
@@ -261,19 +214,19 @@ struct ProcessTapManager::Impl
         { std::lock_guard<std::mutex> lk (mixMtx); mixList.clear(); mix.publish (mixList); }
 
         // 3. Take ownership of the entries away from getApps()/setGain().
-        std::vector<std::shared_ptr<Entry>> all;
+        Entries all;
         { std::lock_guard<std::mutex> lk (mtx); all.swap (entries); lastKey.clear(); }
 
         // 4. Tear the taps down on the CONTROL queue (never an audio thread), and
         //    wait for it — this also flushes any start/teardown blocks already queued.
         if (ctlQueue != nullptr)
-            dispatch_sync (ctlQueue, ^{ for (auto& e : all) teardownTap (*e); });
+            dispatch_sync (ctlQueue, ^{ for (auto& e : all) teardownTap (*tapOf (e)); });
 
         ctlQueue = nullptr;
     }
 
     // ---- tap lifecycle (on `queue`) -----------------------------------------
-    void teardownTap (Entry& e)
+    void teardownTap (Tap& e)
     {
         if (e.aggregateID != 0)
         {
@@ -296,7 +249,7 @@ struct ProcessTapManager::Impl
     // audio in a completely different app. The SDK documents this property as
     // settable on a live tap ("can be used to modify and set the description of
     // an existing tap"), which changes nothing outside this tap.
-    bool setTapMute (Entry& e, bool muted)
+    bool setTapMute (Tap& e, bool muted)
     {
         if (e.tapID == 0) return false;
         if (@available (macOS 14.2, *))
@@ -314,7 +267,7 @@ struct ProcessTapManager::Impl
         return false;
     }
 
-    void startTap (const std::shared_ptr<Entry>& e)
+    void startTap (const std::shared_ptr<Tap>& e)
     {
         if (! available) return;
         if (shuttingDown.load()) return;   // a late setGain must not resurrect a tap
@@ -379,7 +332,7 @@ struct ProcessTapManager::Impl
                 { teardownTap (*e); return; }
             e->aggregateID = agg;
 
-            Entry* raw = e.get();
+            Tap* raw = e.get();
             AudioDeviceIOProcID proc = nullptr;
             OSStatus st = AudioDeviceCreateIOProcIDWithBlock (&proc, agg, nullptr,
                 ^(const AudioTimeStamp*, const AudioBufferList* in, const AudioTimeStamp*,
@@ -440,16 +393,7 @@ struct ProcessTapManager::Impl
                         if (feed) raw->ring.push (mixL, mixR, nf); // gain is already applied
                     }
 
-                    const double now = meterClock(), dt = std::clamp (now - raw->lastBlock, 0.0, 0.25);
-                    raw->lastBlock = now;
-                    raw->meter.push (peak, now);
-                    if (peak > 1.0e-4f) raw->heardAt.store (now, std::memory_order_relaxed);
-                    const float square = frames > 0 ? sum / (2.0f * (float) frames) : 0.0f, late = raw->energy.load (std::memory_order_relaxed);
-                    raw->average += (square - raw->average) * (1.0f - std::exp ((float) -dt / tablevels::averageSeconds));
-                    if (raw->average < 1.0e-10f) raw->average = 0;
-                    raw->energy.store (late + (raw->average - late) * (1.0f - std::exp ((float) -dt / tablevels::reportSeconds)), std::memory_order_relaxed);
-                    const float held = raw->level.load (std::memory_order_relaxed) * (float) std::exp (-dt / 0.066);
-                    raw->level.store (std::max (peak, held > PeakMeter::nothing ? held : 0.0f), std::memory_order_relaxed);
+                    raw->heard (peak, sum, frames);
                 });
             if (st != noErr || proc == nullptr) { teardownTap (*e); return; }
             e->ioProc = proc;
@@ -457,7 +401,7 @@ struct ProcessTapManager::Impl
         }
     }
 
-    void setMixed (const std::shared_ptr<Entry>& e, bool on)
+    void setMixed (const std::shared_ptr<Tap>& e, bool on)
     {
         std::lock_guard<std::mutex> lk (mixMtx);
         auto it = std::find (mixList.begin(), mixList.end(), e);
@@ -516,7 +460,7 @@ struct ProcessTapManager::Impl
         }
         // An app is in the list as soon as it has opened the audio system, which many do
         // that never play. Its output running is what tells the others apart.
-        auto noteUse = [&byOwner] (const std::vector<std::shared_ptr<Entry>>& es)
+        auto noteUse = [&byOwner] (const Entries& es)
         {
             for (auto& e : es)
                 if (auto it = byOwner.find ((pid_t) e->pid); it != byOwner.end() && it->second.runs) e->heardAt.store (meterClock());
@@ -532,10 +476,10 @@ struct ProcessTapManager::Impl
         // on any change would reset every gain to 0 dB and re-tap every app each
         // time one starts or stops audio — very visible with Chrome, whose helper
         // processes come and go as tabs open and close.
-        std::vector<std::shared_ptr<Entry>> prev;
+        Entries prev;
         { std::lock_guard<std::mutex> lk (mtx); prev = entries; }
 
-        std::vector<std::shared_ptr<Entry>> next, retired, fresh;
+        Entries next, retired, fresh;
         for (auto& kv : byOwner)
         {
             const auto owner = kv.first;
@@ -543,40 +487,14 @@ struct ProcessTapManager::Impl
 
             std::shared_ptr<Entry> reuse;
             for (auto& p : prev)
-                if (p->pid == (int) owner && p->processIDs == g.objs) { reuse = p; break; }
+                if (p->pid == (int) owner && tapOf (p)->processIDs == g.objs) { reuse = p; break; }
             if (reuse != nullptr) { next.push_back (reuse); continue; }
 
-            auto e = std::make_shared<Entry>();
+            auto e = std::make_shared<Tap>();
             e->pid = (int) owner;
             e->processIDs = g.objs;
             e->name = g.name; e->icon = g.icon; e->bundleId = g.bundleId;
-            { std::lock_guard<std::mutex> lk (duckMtx);
-              e->isTrigger.store (triggerBundles.count (e->bundleId) > 0);
-              e->isExempt.store (exemptBundles.count (e->bundleId) > 0); }
-            // Carry the fader across a process-set change — a new tab spawning a
-            // helper must not silently reset that app to 0 dB.
-            bool carried = false;
-            for (auto& p : prev)
-                if (p->pid == (int) owner)
-                {
-                    e->gain.store (p->gain.load());
-                    e->duck.store (p->duck.load());
-                    e->heardAt.store (p->heardAt.load());
-                    e->controlled.store (p->controlled.load());
-                    carried = true;
-                    break;
-                }
-            if (! carried)
-            {
-                // First sighting this session: restore what this app was left at.
-                std::lock_guard<std::mutex> lk (savedMtx);
-                auto sg = savedGains.find (e->bundleId);
-                if (sg != savedGains.end() && std::fabs (sg->second - 1.0f) > 0.005f)
-                {
-                    e->gain.store (sg->second);
-                    e->controlled.store (writerRunning.load());
-                }
-            }
+            e->controlled.store (begin (*e, prev) && writerRunning.load());
             e->lastGain = e->gain.load() * e->duck.load();       // not from 0 dB down: that would be heard
             next.push_back (e);
             fresh.push_back (e);
@@ -589,208 +507,21 @@ struct ProcessTapManager::Impl
         { std::lock_guard<std::mutex> lk (mtx); entries = next; lastKey = key; }
 
         dispatch_async (ctlQueue, ^{
-            for (auto& e : retired) { setMixed (e, false); teardownTap (*e); }
+            for (auto& e : retired) { setMixed (tapOf (e), false); teardownTap (*tapOf (e)); }
             for (auto& e : fresh)
             {
-                startTap (e);
-                if (e->controlled.load()) setMixed (e, true);
+                startTap (tapOf (e));
+                if (e->controlled.load()) setMixed (tapOf (e), true);
             }
         });
     }
 
-    // Returns whether there is something to do: switched on, or on the way back to 0 dB.
-    bool duckTick()
-    {
-        const double now = CFAbsoluteTimeGetCurrent();
-        DuckConfig cfg;
-        std::vector<std::string> byTab;
-        {
-            std::lock_guard<std::mutex> lk (duckMtx);
-            cfg = duckCfg;
-            for (auto& b : tabBrowsers) if (now < b.second.byTabUntil) byTab.push_back (b.first);
-        }
-        auto runsByTab = [&byTab] (const Entry& e)
-        {
-            return std::any_of (byTab.begin(), byTab.end(), [&e] (auto& p) { return e.bundleId.rfind (p, 0) == 0; });
-        };
-
-        std::vector<std::shared_ptr<Entry>> es;
-        { std::lock_guard<std::mutex> lk (mtx); es = entries; }
-
-        bool anyTrigger = false;
-        for (auto& e : es)
-            if (e->isTrigger.load() && e->level.load() > cfg.threshold && ! runsByTab (*e)) { anyTrigger = true; break; }
-        if (anyTrigger) { std::lock_guard<std::mutex> lk (duckMtx); triggerActiveUntil = now + (double) cfg.holdMs / 1000.0; }
-        const bool ducking = isDucking();
-
-        constexpr float dt = 0.016f;   // ~60 Hz tick
-        const float aCoef = 1.0f - std::exp (-dt / (std::max (1.0f, cfg.attackMs)  / 1000.0f));
-        const float rCoef = 1.0f - std::exp (-dt / (std::max (1.0f, cfg.releaseMs) / 1000.0f));
-
-        bool moving = false;
-        for (auto& e : es)
-        {
-            // Only slaves are ducked, and nothing when the feature is off (target
-            // 1.0 then ramps everything smoothly back to unity).
-            const float targetDuck = ducking && ! e->isTrigger.load() && ! e->isExempt.load() && ! runsByTab (*e)
-                                       ? cfg.duckLin : 1.0f;
-            const float cur = e->duck.load();
-            if (std::fabs (cur - targetDuck) > 0.0005f)
-            {
-                const float coef = targetDuck < cur ? aCoef : rCoef;   // down=attack, up=release
-                float next = cur + (targetDuck - cur) * coef;
-                if (std::fabs (next - targetDuck) < 0.001f) next = targetDuck;
-                e->duck.store (next);
-                applyControl (e);
-                moving = true;
-            }
-        }
-        return cfg.enabled || moving;
-    }
-
-    bool isDucking()
-    {
-        const double now = CFAbsoluteTimeGetCurrent();
-        std::lock_guard<std::mutex> lk (duckMtx);
-        bool on = now < triggerActiveUntil;
-        for (auto& b : tabBrowsers) on = on || now < b.second.masterUntil;
-        return on && duckCfg.enabled;
-    }
-
-    void reportBrowser (const std::string& prefix, bool byTab, bool masterPlays)
-    {
-        const double now = CFAbsoluteTimeGetCurrent();
-        std::lock_guard<std::mutex> lk (duckMtx);
-        auto& b = tabBrowsers[prefix];
-        b.byTabUntil = byTab ? now + 4.0 : 0.0;              // as long as the UI shows its tabs
-        if (masterPlays) b.masterUntil = now + (double) duckCfg.holdMs / 1000.0;
-    }
-
-    // ---- API ----------------------------------------------------------------
-    std::vector<App> getApps()
-    {
-        const double now = meterClock();
-        std::lock_guard<std::mutex> lk (mtx);
-        std::vector<App> out;
-        for (auto& e : entries)
-        {
-            const double heard = e->heardAt.load (std::memory_order_relaxed);
-            const float gain = e->gain.load (std::memory_order_relaxed);
-            out.push_back ({ (uint32_t) e->pid, e->pid, e->name, ! e->icon.empty(), e->bundleId, e->meter.read (now), gain,
-                             e->energy.load (std::memory_order_relaxed), gain * e->duck.load (std::memory_order_relaxed),
-                             heard > 0 && now - heard < App::keepSeconds });
-        }
-        return out;
-    }
-
-    std::string getIcon (uint32_t id)
-    {
-        std::lock_guard<std::mutex> lk (mtx);
-        for (auto& e : entries)
-            if ((uint32_t) e->pid == id) return e->icon;
-        return {};
-    }
-
-    std::vector<std::pair<std::string, float>> getGainsByBundle()
-    {
-        std::lock_guard<std::mutex> lk (savedMtx);
-        return { savedGains.begin(), savedGains.end() };       // running or not
-    }
-
-    void setWriterRunning (bool on)
+    void setWriterRunning (bool on) override
     {
         if (writerRunning.exchange (on) == on) return;
-        std::vector<std::shared_ptr<Entry>> es;
+        Entries es;
         { std::lock_guard<std::mutex> lk (mtx); es = entries; }
         for (auto& e : es) applyControl (e);
-    }
-
-    void setDuckConfig (bool enabled, float db, float attackMs, float releaseMs,
-                        float threshold, const std::vector<std::string>& triggers,
-                        const std::vector<std::string>& exempt)
-    {
-        auto clamp = [] (float v, float lo, float hi, float dflt) { return std::isfinite (v) ? std::min (hi, std::max (lo, v)) : dflt; };
-        db        = clamp (db, 0.0f, 60.0f, 20.0f);
-        attackMs  = clamp (attackMs, 1.0f, 5000.0f, 80.0f);
-        releaseMs = clamp (releaseMs, 1.0f, 10000.0f, 400.0f);
-        std::set<std::string> tb (triggers.begin(), triggers.end()), xb (exempt.begin(), exempt.end());
-        {
-            std::lock_guard<std::mutex> lk (duckMtx);
-            duckCfg.enabled   = enabled;
-            duckCfg.duckLin   = std::pow (10.0f, -std::fabs (db) / 20.0f);
-            duckCfg.attackMs  = attackMs;
-            duckCfg.releaseMs = releaseMs;
-            if (threshold > 0.0f) duckCfg.threshold = threshold;
-            triggerBundles = tb;
-            exemptBundles = xb;
-        }
-        // Re-tag existing entries so a change takes effect without waiting for
-        // the next enumeration pass.
-        std::lock_guard<std::mutex> lk (mtx);
-        for (auto& e : entries)
-        {
-            e->isTrigger.store (tb.count (e->bundleId) > 0);
-            e->isExempt.store (xb.count (e->bundleId) > 0);
-        }
-    }
-
-    void getDuckConfig (bool& enabled, float& db, float& attackMs, float& releaseMs,
-                        float& threshold, std::vector<std::string>& triggers, std::vector<std::string>& exempt)
-    {
-        std::lock_guard<std::mutex> lk (duckMtx);
-        enabled   = duckCfg.enabled;
-        db        = -20.0f * std::log10 (std::max (1e-4f, duckCfg.duckLin));
-        attackMs  = duckCfg.attackMs;
-        releaseMs = duckCfg.releaseMs;
-        threshold = duckCfg.threshold;
-        triggers.assign (triggerBundles.begin(), triggerBundles.end());
-        exempt.assign (exemptBundles.begin(), exemptBundles.end());
-    }
-
-    void applyGainsByBundle (const std::vector<std::pair<std::string, float>>& g)
-    {
-        std::map<std::string, float> m;
-        for (auto& kv : g) m[kv.first] = kv.second;
-        { std::lock_guard<std::mutex> lk (savedMtx); savedGains = m; for (auto& kv : savedGains) kv.second = safeGain (kv.second); }   // future apps
-
-        std::vector<std::pair<uint32_t, float>> apply;
-        {
-            std::lock_guard<std::mutex> lk (mtx);
-            for (auto& e : entries)
-                if (! e->bundleId.empty())
-                {
-                    auto it = m.find (e->bundleId);
-                    apply.emplace_back ((uint32_t) e->pid, it != m.end() ? it->second : 1.0f);
-                }
-        }
-        for (auto& kv : apply) setGain (kv.first, kv.second);
-    }
-
-    void setSavedGains (const std::vector<std::pair<std::string, float>>& g)
-    {
-        {
-            std::lock_guard<std::mutex> lk (savedMtx);
-            savedGains.clear();
-            for (auto& kv : g) savedGains[kv.first] = safeGain (kv.second);
-        }
-
-        // Apply to apps that are ALREADY here. Enumeration starts with the audio
-        // engine, well before the control server has read the state file, so by
-        // now most apps exist at unity and would never see a creation-time
-        // restore. Apps that appear later are handled in rebuild().
-        std::vector<std::pair<uint32_t, float>> apply;
-        {
-            std::lock_guard<std::mutex> lk (mtx);
-            for (auto& e : entries)
-            {
-                if (e->bundleId.empty()) continue;
-                if (std::fabs (e->gain.load() - 1.0f) > 0.005f) continue;   // user already set it
-                for (auto& kv : g)
-                    if (kv.first == e->bundleId && std::fabs (kv.second - 1.0f) > 0.005f)
-                        { apply.emplace_back ((uint32_t) e->pid, kv.second); break; }
-            }
-        }
-        for (auto& kv : apply) setGain (kv.first, kv.second);
     }
 
     // An app is "controlled" (muted from its own output and re-injected through
@@ -798,8 +529,9 @@ struct ProcessTapManager::Impl
     // pulling it down. Hysteresis on both, so a value hovering at a boundary does
     // not thrash the tap. Safe to call from any thread; the tap change is
     // coalesced onto ctlQueue.
-    void applyControl (const std::shared_ptr<Entry>& e)
+    void applyControl (const std::shared_ptr<Entry>& entry) override
     {
+        const auto e = tapOf (entry);
         const bool cur  = e->controlled.load();
         const float goff = std::fabs (e->gain.load() - 1.0f);
         const float doff = 1.0f - e->duck.load();
@@ -831,59 +563,10 @@ struct ProcessTapManager::Impl
         }
     }
 
-    // 0 .. +6 dB, the fader's range. Every gain passes through here, whether it
-    // comes from the UI, a scene, a profile or an edited file.
-    static float safeGain (float g) { return std::isfinite (g) ? std::min (2.0f, std::max (0.0f, g)) : 1.0f; }
-
-    void setGain (uint32_t id, float gain)
+    void mixInto (float* left, float* right, int n) noexcept override
     {
-        gain = safeGain (gain);
-        std::shared_ptr<Entry> target;
-        {
-            std::lock_guard<std::mutex> lk (mtx);
-            for (auto& e : entries) if ((uint32_t) e->pid == id) { target = e; break; }
-        }
-        if (! target) return;
-        target->gain.store (gain, std::memory_order_relaxed);
-        if (! target->bundleId.empty())
-        {
-            std::lock_guard<std::mutex> lk (savedMtx);
-            savedGains[target->bundleId] = gain;
-        }
-        applyControl (target);
-    }
-
-    void mixInto (float* left, float* right, int n) noexcept
-    {
-        mix.forEach ([&] (Entry& e) { e.ring.popAdd (left, right, n); });
+        mix.forEach ([&] (Tap& e) { e.ring.popAdd (left, right, n); });
     }
 };
 
-//==============================================================================
-ProcessTapManager::ProcessTapManager() : impl (std::make_unique<Impl>()) {}
-ProcessTapManager::~ProcessTapManager() = default;
-bool ProcessTapManager::isAvailable() const                     { return impl->available; }
-std::vector<ProcessTapManager::App> ProcessTapManager::getApps() { return impl->getApps(); }
-std::string ProcessTapManager::getIcon (uint32_t id) { return impl->getIcon (id); }
-void ProcessTapManager::setGain (uint32_t id, float gain)       { impl->setGain (id, gain); }
-void ProcessTapManager::setWriterRunning (bool on)              { impl->setWriterRunning (on); }
-void ProcessTapManager::shutdown()                              { impl->shutdown(); }
-std::vector<std::pair<std::string, float>> ProcessTapManager::getGainsByBundle()
-                                                                { return impl->getGainsByBundle(); }
-void ProcessTapManager::setSavedGains (const std::vector<std::pair<std::string, float>>& g)
-                                                                { impl->setSavedGains (g); }
-void ProcessTapManager::applyGainsByBundle (const std::vector<std::pair<std::string, float>>& g)
-                                                                { impl->applyGainsByBundle (g); }
-void ProcessTapManager::setDucking (const DuckSettings& s)
-{
-    impl->setDuckConfig (s.enabled, s.db, s.attackMs, s.releaseMs, s.threshold, s.triggers, s.exempt);
-}
-ProcessTapManager::DuckSettings ProcessTapManager::getDucking()
-{
-    DuckSettings s;
-    impl->getDuckConfig (s.enabled, s.db, s.attackMs, s.releaseMs, s.threshold, s.triggers, s.exempt);
-    return s;
-}
-void ProcessTapManager::reportBrowser (const std::string& p, bool byTab, bool plays) { impl->reportBrowser (p, byTab, plays); }
-bool ProcessTapManager::isDucking()                             { return impl->isDucking(); }
-void ProcessTapManager::mixInto (float* l, float* r, int n) noexcept { impl->mixInto (l, r, n); }
+std::unique_ptr<AppMixer::Impl> AppMixer::Impl::create() { return std::make_unique<Taps>(); }

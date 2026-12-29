@@ -6,6 +6,7 @@ import PluginPanel, { PluginCard } from './PluginPanel'
 import RoutingView from './RoutingView'
 import { Btn } from './ui'
 import type { Engine, MicPart } from './useEngine'
+import { UNDO_KEY } from './system'
 
 export function MicOf({ e }: { e: Engine }) {
   return (<>
@@ -40,13 +41,13 @@ export default function MicView({ e }: { e: Engine }) {
       <p className="hint">In the app that records, choose the VSC sound device as the input.</p>
     </div></div></section>}
     {part === 'eq' && <>
-      <div className="tools head"><h2>Edit by hand</h2><span className="grow" /><Btn onClick={e.undo} disabled={!e.canUndo} title="Undo the last change (⌘Z)">Undo</Btn></div>
+      <div className="tools head"><h2>Edit by hand</h2><span className="grow" /><Btn onClick={e.undo} disabled={!e.canUndo} title={`Undo the last change (${UNDO_KEY})`}>Undo</Btn></div>
       <Editor e={e} /></>}
     {part === 'plugin' && <PluginPanel e={e} chain="recording" />}
     {part === 'routing' && <>
       <div className="tools">{name && <HearMic e={e} />}
         {name && !e.mic.on && e.mic.blocked.some((b, o) => b && e.routing?.matrix.some((r) => r[o])) && <span className="hint">Dotted lines are silent: your output plays these channels, so the microphone would howl. Use other channels to record it.</span>}
-        <span className="grow" /><Btn onClick={e.micSteps.undo} disabled={!e.micSteps.canUndo} title="Undo the last change (⌘Z)">Undo</Btn></div>
+        <span className="grow" /><Btn onClick={e.micSteps.undo} disabled={!e.micSteps.canUndo} title={`Undo the last change (${UNDO_KEY})`}>Undo</Btn></div>
       {!e.routing ? <p className="empty">Loading…</p> : <RoutingView key="in" config={e.routing} onChange={e.stepRouting} side="in" blocked={e.mic.blocked}
         sourceTitle={name ?? 'No microphone'} destTitle="VSC channels, for recording" />}</>}
   </>)

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Starts VSC. A second start brings its window to the front, "vsc --quit" ends it.
+exec "$(dirname "$(readlink -f "$0")")/../lib/vsc/vsc-engine" "$@"

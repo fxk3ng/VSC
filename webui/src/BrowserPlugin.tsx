@@ -3,6 +3,7 @@ import { NO_ANSWER, post } from './api'
 import { Btn } from './ui'
 import { keep, usePoll } from './usePoll'
 import type { Engine } from './useEngine'
+import { computer, files, isLinux } from './system'
 
 // stays: the browser keeps it after a restart
 export type Plugin = { browser: string; name: string; connected: boolean; current: boolean; stays: boolean }
@@ -21,7 +22,7 @@ export default function BrowserPlugin({ e, only }: { e: Engine; only?: string[] 
     post('/api/browser/plugin/install', { browser }).then((d) => setError(d.error ?? ''), () => setError(NO_ANSWER))
   }
   const shown = list.filter((b) => !only || only.includes(b.browser))
-  if (!shown.length) return only ? null : <p className="dim">No browser found that the plugin works with. Safari is not supported.</p>
+  if (!shown.length) return only ? null : <p className="dim">No browser found that the plugin works with.{isLinux(e.remote.platform) ? '' : ' Safari is not supported.'}</p>
   return (<>
     {shown.map((b) => (
       <div key={b.browser} className="plugin">
@@ -29,13 +30,13 @@ export default function BrowserPlugin({ e, only }: { e: Engine; only?: string[] 
           <span className="browser">{b.name}</span>
           {b.connected && b.current ? <span className="fine" role="status">✓ Installed and connected</span> : onMac
             ? <Btn look="small" onClick={() => install(b.browser)}>{b.connected ? `Update the plugin in ${b.name}` : `Install the plugin in ${b.name}`}</Btn>
-            : <span className="dim">Install it on the Mac itself</span>}
+            : <span className="dim">Install it on the {computer(e.remote.platform)} itself</span>}
         </div>
         {open === b.browser && !(b.connected && b.current) && (error ? <p className="warn" role="alert">{error}</p> : b.browser !== 'firefox' ? (
           <ol className="steps">
             <li>On the page that just opened in {b.name}, switch on <b>Developer mode</b> at the top right and leave it on. {b.name} turns the plugin off without it.</li>
             {b.connected && <li>There, remove the old <b>VSC Tab Control</b>.</li>}
-            <li>Drag the folder <b>VSC Tab Control</b> from the Finder window onto the page.</li>
+            <li>Drag the folder <b>VSC Tab Control</b> from the window of {files(e.remote.platform)} onto the page.</li>
             <li>Done. It stays installed, and VSC keeps its files up to date.</li>
           </ol>
         ) : b.stays ? (
@@ -44,7 +45,7 @@ export default function BrowserPlugin({ e, only }: { e: Engine; only?: string[] 
           <p className="warn">Firefox only keeps add-ons that Mozilla has signed, and this version of VSC has no signed one. It works until you quit Firefox:</p>
           <ol className="steps">
             <li>In Firefox, open <code>about:debugging#/runtime/this-firefox</code></li>
-            <li>Click <b>Load Temporary Add-on</b> and choose <b>manifest.json</b> in the folder that just opened in Finder.</li>
+            <li>Click <b>Load Temporary Add-on</b> and choose <b>manifest.json</b> in the folder that just opened in {files(e.remote.platform)}.</li>
           </ol>
         </>))}
       </div>

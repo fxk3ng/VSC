@@ -2,9 +2,10 @@
 
 #include <sys/stat.h>
 #include <juce_core/juce_core.h>
+#include "Platform.h"
 
 //==============================================================================
-// ConfigStore — file-backed persistence under ~/Library/Application Support/VSC.
+// ConfigStore — file-backed persistence under ~/Library/Application Support/VSC, on Linux ~/.config/VSC.
 //   state.json          : the current EQ rack, auto-saved on every change and
 //                         restored on startup (so the EQ survives a restart).
 //   presets/<name>.json : named presets the user saves/loads from the web UI.
@@ -15,9 +16,7 @@ class ConfigStore
 public:
     ConfigStore()
     {
-        // ~/Library (userApplicationDataDirectory on macOS) -> Application Support/VSC.
-        auto lib = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
-        dir = lib.getChildFile ("Application Support").getChildFile ("VSC");
+        dir = platform::settingsFolder();
         presetsDir = dir.getChildFile ("presets");
         stateFile  = dir.getChildFile ("state.json");
         settingsFile = dir.getChildFile ("settings.json");
@@ -26,10 +25,12 @@ public:
         dir.createDirectory();
         presetsDir.createDirectory();
 
+       #if JUCE_MAC
         // Migrate config from the earlier ~/Library/VSC location, if present.
-        auto legacy = lib.getChildFile ("VSC");
+        const auto legacy = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("VSC");
         if (legacy.isDirectory() && legacy != dir && ! stateFile.existsAsFile())
             legacy.copyDirectoryTo (dir);
+       #endif
 
         ::chmod (dir.getFullPathName().toRawUTF8(), 0700);   // settings hold the pairing token
 

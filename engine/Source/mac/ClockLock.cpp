@@ -1,6 +1,6 @@
 #include "ClockLock.h"
-#include "CoreAudioUtil.h"
-
+#include "SystemAudio.h"
+#include <CoreAudio/CoreAudio.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -47,18 +47,12 @@ namespace
         AudioTimeStamp t {};
         t.mFlags = kAudioTimeStampSampleHostTimeValid;
         if (AudioDeviceGetCurrentTime (d, &t) != noErr) return false;
-        const double rate = coreaudio::nominalRate (d);
+        const double rate = systemaudio::nominalRate (d);
         if (rate <= 0.0) return false;
         const double dt = now >= t.mHostTime ? hostSeconds (now - t.mHostTime) : -hostSeconds (t.mHostTime - now);
         seconds = t.mSampleTime / rate + dt;
         return true;
     }
-}
-
-double ClockLock::Loop::step (double error, double dt)
-{
-    integral = std::clamp (integral + kW * kW * error * dt, -kMax, kMax);
-    return std::clamp (2.0 * kW * error + integral, -kMax, kMax);
 }
 
 bool ClockLock::prepare (AudioObjectID device)

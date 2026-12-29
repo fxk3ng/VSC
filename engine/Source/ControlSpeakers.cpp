@@ -2,7 +2,6 @@
 #include "ControlServer.h"
 #include "ControlJson.h"
 #include "OutputPatch.h"
-#include <CoreAudioTypes/CoreAudioTypes.h>
 #include <httplib.h>
 #include <set>
 
@@ -38,12 +37,15 @@ int ControlServer::outputPairFor (const juce::String& uid)
 }
 
 //========================= Loudspeakers =======================================
-static const char* const layoutNames[] = { "3", "4", "5", "7", "5+2", "2" };
+static const char* const layoutNames[] = { "3", "4", "5", "7", "5+2", "2", "5+4", "7+2", "7+4", "9+4", "9+6" };
 static_assert (std::size (layoutNames) == Upmix::numLayouts);
 
 static constexpr float kOffDb = -60.0f, kMostDb = 6.0f;      // levels of a signal, as far as the faders go
 static constexpr float kFarthest = 2700.0f;                  // cm. A loudspeaker with a processor inside can seem that far away
 static constexpr int   kSubIndex = BassManager::kSub;        // of the signals
+
+static bool isLeft (int role) { return role == Upmix::left || (role >= Upmix::sideL && (role - Upmix::sideL) % 2 == 0); }
+static_assert (Upmix::sideR == Upmix::sideL + 1 && Upmix::wideL - Upmix::sideL == 10 && Upmix::wideR == Upmix::wideL + 1);
 
 static bool contains (const std::vector<int>& v, int x) { return std::find (v.begin(), v.end(), x) != v.end(); }
 
@@ -58,7 +60,7 @@ ControlServer::SpeakerSetup ControlServer::setupFor (const juce::String& uid)
     return u;
 }
 
-// The wires as set by hand. A signal without goes where Audio MIDI Setup has its
+// The wires as set by hand. A signal without goes where the system has its
 // loudspeaker, else to the next free channel. If there are not enough of them, it
 // shares the first two: left, right, or both.
 ControlServer::Wired ControlServer::wiredFor (const SpeakerSetup& u, const juce::String& uid, int outputs)
@@ -84,13 +86,8 @@ ControlServer::Wired ControlServer::wiredFor (const SpeakerSetup& u, const juce:
             if (w.to[(size_t) role].empty() && channel >= 1 && channel <= outputs && taken.insert (channel).second) w.to[(size_t) role] = { channel };
         };
         if (outputPairFor (uid) > 0) for (int r : open) if (r == Upmix::left || r == Upmix::right) take (r, r == Upmix::left ? first : second);
-        static const std::vector<unsigned> labels[] = {
-            { kAudioChannelLabel_Left }, { kAudioChannelLabel_Right }, { kAudioChannelLabel_Center }, { kAudioChannelLabel_LFEScreen },
-            { kAudioChannelLabel_LeftSurround, kAudioChannelLabel_LeftSurroundDirect }, { kAudioChannelLabel_RightSurround, kAudioChannelLabel_RightSurroundDirect },
-            { kAudioChannelLabel_RearSurroundLeft }, { kAudioChannelLabel_RearSurroundRight },
-            { kAudioChannelLabel_VerticalHeightLeft, kAudioChannelLabel_LeftTopMiddle }, { kAudioChannelLabel_VerticalHeightRight, kAudioChannelLabel_RightTopMiddle } };
-        const auto known = open.empty() ? std::vector<unsigned>() : devicelist::speakerLabels (uid);
-        for (int r : open) for (auto label : labels[r]) for (size_t c = 0; c < known.size(); ++c) if (known[c] == label) take (r, (int) c + 1);
+        const auto known = open.empty() ? std::vector<int>() : devicelist::speakerRoles (uid);
+        for (int r : open) for (size_t c = 0; c < known.size(); ++c) if (known[c] == r) take (r, (int) c + 1);
         for (int r : open) for (int c = 1; c <= outputs; ++c) take (r, c);
     }
     else
@@ -98,7 +95,7 @@ ControlServer::Wired ControlServer::wiredFor (const SpeakerSetup& u, const juce:
         w.shared = true;
         for (int r : open)
             if (r == Upmix::centre)   w.to[(size_t) r] = { first, second };
-            else if (r != Upmix::sub) w.to[(size_t) r] = { r == Upmix::left || r == Upmix::sideL || r == Upmix::backL || r == Upmix::topL ? first : second };
+            else if (r != Upmix::sub) w.to[(size_t) r] = { isLeft (r) ? first : second };
     }
 
     // The channels to play on. Their order says which EQ is whose, so it depends on the
@@ -121,7 +118,7 @@ ControlServer::Wired ControlServer::wiredFor (const SpeakerSetup& u, const juce:
     return w;
 }
 
-static int outputsOf (AudioEngine& e, const juce::String& uid)
+int outputsOf (AudioEngine& e, const juce::String& uid)
 {
     for (auto& d : e.listOutputs()) if (d.uid == uid) return d.outputChannels;
     return 0;
@@ -168,18 +165,30 @@ juce::var ControlServer::outsToVar (const Wired& w)
     return outs;
 }
 
-// Without an upmix, a film may have channels for which there is no loudspeaker. The one
-// next to it plays them, 3 dB down, as in the usual downmix (ITU-R BS.775).
-static int standIn (int role)
+juce::String ControlServer::mixKey (const SpeakerSetup& u) const { return juce::String (source.isSaid() ? formats::name (source.format) : "") + ">" + layoutNames[u.layout]; }
+
+// Two loudspeakers or headphones, each with a channel of the output: no signals in between.
+bool ControlServer::isPlain (const SpeakerSetup& u, int mode, int outputs) const
 {
-    switch (role)
-    {
-        case Upmix::backL: return Upmix::sideL;
-        case Upmix::backR: return Upmix::sideR;
-        case Upmix::sideL: case Upmix::topL: return Upmix::left;
-        case Upmix::sideR: case Upmix::topR: return Upmix::right;
-        default: return role;
-    }
+    return mode == headphones || (mode == loudspeakers ? ! u.withSub || outputs < 3 : outputs < 2);
+}
+
+// The mix from the channels of the source to the loudspeakers: the usual one, and with what was set by hand.
+ControlServer::Played ControlServer::playedFor (const SpeakerSetup& u, int mode, bool plain)
+{
+    Played p;
+    p.channels.fill (-1);
+    p.to = plain ? formats::bit (Upmix::left) | formats::bit (Upmix::right) : formats::rolesOf (Upmix::shape (u.layout, u.withSub));
+    if (source.isSaid()) p.channels = source.channels;
+    // Nothing said: a film in the usual order, 7.1 or as many channels as there are loudspeakers.
+    else if (mode == multichannel && ! u.upmix && ! plain) p.channels = Upmix::shape (Upmix::has (u.layout, Upmix::topL) ? u.layout : (int) Upmix::seven, true).role;
+    else { p.channels[0] = Upmix::left; p.channels[1] = Upmix::right; return p; }
+    p.on = true;
+    p.usual = p.mix = formats::mix (formats::rolesOf (p.channels), p.to, source.isSaid() && u.upmix && ! plain);
+    if (const auto own = source.own.find (mixKey (u)); source.isSaid() && own != source.own.end())
+        for (auto& [which, dB] : own->second)
+            if ((p.to & formats::bit (which.second)) != 0) p.mix[(size_t) which.first][(size_t) which.second] = juce::Decibels::decibelsToGain (dB, kOffDb);
+    return p;
 }
 
 OutputPatch::Plan ControlServer::planFor (const juce::String& uid)
@@ -189,53 +198,92 @@ OutputPatch::Plan ControlServer::planFor (const juce::String& uid)
     OutputPatch::Plan p;
     p.first = outputPairFor (uid);
     wiredNow = {}; patchNow = {};
-    const int mode = modeFor (uid);
-    if (uid.isEmpty() || mode == headphones) return p;
+    const int mode = modeFor (uid), outputs = outputsOf (engine, uid);
     const auto u = setupFor (uid);
-    const int outputs = outputsOf (engine, uid);
-    if (mode == loudspeakers ? ! u.withSub || outputs < 3 : outputs < 2) return p;
+    const bool plain = uid.isEmpty() || isPlain (u, mode, outputs), said = source.isSaid();
+    const auto played = playedFor (u, mode, plain);
 
-    const auto own = Upmix::shape (u.layout, u.withSub);
+    SourceMix::Config m;
+    m.on = played.on;
+    m.even = said && source.even;
+    for (size_t i = 0; i < m.weight.size(); ++i) m.weight[i] = played.channels[i] >= 0 ? formats::weight (played.channels[i]) : 0.0f;
+    auto rowOf = [&played] (size_t channel) { const int r = played.channels[channel]; return r >= 0 ? &played.mix[(size_t) r] : nullptr; };
+    auto names = played.channels;                            // for the apps, where these have names
+    if (plain)
+    {
+        // Left and right then go where the wires of the first two channels lead.
+        auto wire = engine.getRouter().getConfig().wire;
+        if (std::none_of (wire.begin(), wire.begin() + 2, [] (auto& row) { return std::find (row.begin(), row.end(), true) != row.end(); })) wire[0][0] = wire[1][1] = true;
+        for (size_t i = 0; i < m.gain.size(); ++i)
+            if (const auto* row = rowOf (i))
+                for (size_t side : { 0u, 1u })
+                {
+                    if (played.channels[i] != Upmix::sub) m.heard[i][side] = (*row)[side];
+                    for (size_t o = 0; o < m.gain[i].size(); ++o) if (wire[side][o]) m.gain[i][o] += (*row)[side];
+                }
+        m.counts[0] = m.counts[1] = 1.0f;
+        m.plan = p;
+        engine.setSourceMix (m, names);
+        return p;
+    }
+
     const auto w = wiredNow = wiredFor (u, uid, outputs);
+    // What no channel of the source gets to, the upmix makes.
+    formats::Roles given = 0;
+    if (said) for (size_t i = 0; i < m.gain.size(); ++i) if (const auto* row = rowOf (i)) for (size_t r = 0; r < row->size(); ++r) if ((*row)[r] != 0.0f) given |= formats::bit ((int) r);
     p.signals = true;
-    p.upmix = u.upmix;
-    p.layout = u.upmix || mode == loudspeakers || u.layout == Upmix::height ? u.layout : (int) Upmix::seven;      // all that a film can have
-    p.sub = u.withSub || (! u.upmix && mode == multichannel);
+    p.upmix = u.upmix && (! said || Upmix::makes (u.layout, given) != 0);
+    p.layout = u.layout;
+    p.sub = u.withSub;
     p.split = ! w.to[Upmix::sub].empty();
     p.count = (int) w.outs.size();
     std::copy (w.outs.begin(), w.outs.end(), p.channel.begin());
+    if (! said && w.to[Upmix::backL].empty()) for (int& r : names) if (r == Upmix::backL || r == Upmix::backR) r = -1;     // or a film with six channels would play its surround there
 
     const auto shape = Upmix::shape (p.layout, p.sub);
+    size_t unconnected = w.outs.size();
     std::array<unsigned, SignalPatch::kSignals> wires {};
     std::array<float, SignalPatch::kSignals> level {};
     BassManager::Settings b;
     b.lfe = juce::Decibels::decibelsToGain (10.0f);
     int centre = -1, solo = -1;
+    const bool centreMade = p.upmix && (given & formats::bit (Upmix::centre)) == 0;
     for (int c = 0; c < shape.count; ++c)
     {
         const int r = shape.role[(size_t) c];
         if (r < 0) continue;
-        auto there = [&own] (int role) { return std::find (own.role.begin(), own.role.end(), role) != own.role.end(); };
-        int by = r;                                          // whose loudspeaker plays it
-        while (! there (by) && standIn (by) != by) by = standIn (by);
-        auto to = w.to[(size_t) by];
-        if (! there (by) && by == Upmix::centre)
-        {
-            to = w.to[Upmix::left];
-            for (int x : w.to[Upmix::right]) if (! contains (to, x)) to.push_back (x);
-            by = Upmix::left;
-        }
+        const auto& to = w.to[(size_t) r];
         for (size_t o = 0; o < w.outs.size(); ++o) if (contains (to, w.outs[o])) wires[(size_t) c] |= 1u << o;
-        const float gain = juce::Decibels::decibelsToGain (u.levelDb[(size_t) by], kOffDb);
-        level[(size_t) c] = gain * (u.phase[(size_t) by] ? -1.0f : 1.0f) * (by != r && r != Upmix::centre ? 0.70710678f : 1.0f);
-        if (r == Upmix::centre && there (r)) centre = c;
+        const float gain = juce::Decibels::decibelsToGain (u.levelDb[(size_t) r], kOffDb);
+        level[(size_t) c] = gain * (u.phase[(size_t) r] ? -1.0f : 1.0f);
+        if (r == Upmix::centre) centre = c;
         if (r == soloRole) solo = c;
-        const float own_ = u.cut[(size_t) by];
-        b.cut[(size_t) c] = own_ >= 0.0f ? own_ : u.crossover;
+        const float own = u.cut[(size_t) r];
+        b.cut[(size_t) c] = own >= 0.0f ? own : u.crossover;
         // What the upmix moves to the centre would otherwise change the bass by up to 3 dB: with
         // this, the subwoofer gets left and right as they were.
-        b.weight[(size_t) c] = gain == 0.0f || to.empty() ? 0.0f : p.upmix && r == Upmix::centre ? 1.41421356f : 1.0f;
+        b.weight[(size_t) c] = gain == 0.0f || to.empty() ? 0.0f : centreMade && r == Upmix::centre ? 1.41421356f : 1.0f;
+
+        // The source to this signal, and how loud that is: on the outputs, with what others play there. With
+        // the upmix in between it is counted in front of that. One that is not connected counts as if it was.
+        // The LFE has no loudness of its own (BS.1770).
+        const int n = (int) std::count_if (w.outs.begin(), w.outs.end(), [&to] (int x) { return contains (to, x); });
+        const size_t alone = p.upmix ? (size_t) c : unconnected;
+        if (! p.upmix && n == 0 && r != Upmix::sub && unconnected < m.counts.size()) m.counts[unconnected++] = formats::weight (r);
+        for (size_t i = 0; i < m.gain.size(); ++i)
+        {
+            const auto* row = rowOf (i);
+            const float g = m.gain[i][(size_t) c] = row != nullptr ? (*row)[(size_t) r] : 0.0f;
+            if (g == 0.0f || r == Upmix::sub || played.channels[i] == Upmix::sub) continue;
+            if (! p.upmix && n > 0) { for (size_t o = 0; o < w.outs.size(); ++o) if (contains (to, w.outs[o])) m.heard[i][o] += g / std::sqrt ((float) n); }
+            else if (alone < m.counts.size()) m.heard[i][alone] += g;
+        }
+        if (p.upmix) m.counts[(size_t) c] = formats::weight (r);
     }
+    if (p.upmix) m.grows = 3u;
+    else for (size_t o = 0; o < w.outs.size(); ++o) m.counts[o] = w.first[o] >= 0 ? formats::weight (w.first[o]) : 1.0f;
+    m.plan = p;
+    engine.setSourceMix (m, names);
     auto patch = SignalPatch::wire (wires, level, centre, solo, p.upmix);
     patch.plan = p;
     float farthest = 0;
@@ -260,6 +308,7 @@ OutputPatch::Plan ControlServer::planFor (const juce::String& uid)
     Upmix::Settings s;
     s.centre = u.centre; s.surround = u.surround; s.crossover = u.crossover;
     s.bassInFront = ! p.split;
+    s.given = given;
     // Delay and all-pass are for loudspeakers in other places. In the same one they would be a comb filter.
     // Alone, a signal is heard as its own loudspeaker would play it.
     auto share = [&w] (std::initializer_list<int> a, std::initializer_list<int> others)
@@ -267,11 +316,12 @@ OutputPatch::Plan ControlServer::planFor (const juce::String& uid)
         for (int x : a) for (int y : others) for (int c : w.to[(size_t) x]) if (contains (w.to[(size_t) y], c)) return true;
         return false;
     };
-    const std::initializer_list<int> front = { Upmix::left, Upmix::right, Upmix::centre }, sides = { Upmix::sideL, Upmix::sideR }, others = { Upmix::backL, Upmix::backR, Upmix::topL, Upmix::topR };
-    s.even = u.even; s.hold = solo >= 0; s.lift = patch.lift;
+    const std::initializer_list<int> front = { Upmix::left, Upmix::right, Upmix::centre }, sides = { Upmix::sideL, Upmix::sideR }, backs = { Upmix::backL, Upmix::backR },
+        tops = { Upmix::topL, Upmix::topR, Upmix::topBackL, Upmix::topBackR, Upmix::topMidL, Upmix::topMidR };
+    s.even = said ? source.even : u.even; s.before = said; s.hold = solo >= 0; s.lift = patch.lift;
     const auto& middle = w.to[Upmix::centre];
     s.centreInFront = middle.size() > 1 && std::all_of (middle.begin(), middle.end(), [&w] (int c) { return contains (w.to[Upmix::left], c) || contains (w.to[Upmix::right], c); });
-    if (solo < 0) { s.dry = { share (sides, front), share (others, front) }; s.joined = share (sides, others); }
+    if (solo < 0) { s.dry = { share (sides, front), share (backs, front), share (tops, front) }; s.joined = { share (sides, backs), share (sides, tops) }; }
     engine.getUpmix().set (s);
     return p;
 }
@@ -297,8 +347,9 @@ juce::var ControlServer::speakersToVar()
     o->setProperty ("sub", u.withSub);
     o->setProperty ("centre", u.centre);
     o->setProperty ("surround", u.surround);
-    o->setProperty ("even", u.even);
-    if (u.even && engine.getOutputPlan().upmix) o->setProperty ("evenDb", std::round (10.0 * engine.getUpmix().getEvenDb()) / 10.0);      // what it adds right now
+    const bool even = source.isSaid() ? source.even : u.even;
+    o->setProperty ("even", even);
+    if (even && (engine.getOutputPlan().upmix || source.isSaid())) o->setProperty ("evenDb", std::round (10.0 * (source.isSaid() ? engine.getSourceDb() : engine.getUpmix().getEvenDb())) / 10.0);      // what it adds right now
     o->setProperty ("crossover", u.crossover);
     o->setProperty ("solo", soloRole >= 0 ? juce::var (roleNames[soloRole]) : juce::var());
     o->setProperty ("outputs", outputs);
@@ -366,14 +417,14 @@ juce::String ControlServer::changeSpeakers (const juce::var& body)
         if (const auto l = body.getProperty ("layout", {}); ! l.isVoid())
         {
             int which = -1;
-            for (int i = 0; i < Upmix::two; ++i) if (l.toString() == layoutNames[i]) which = i;
+            for (int i = 0; i < Upmix::numLayouts; ++i) if (i != Upmix::two && l.toString() == layoutNames[i]) which = i;
             if (which < 0) return "Unknown layout.";
             u.layout = which;
         }
     }
     u.centre    = numberOr (body, "centre", u.centre, 0.0f, 1.0f);
     u.surround  = numberOr (body, "surround", u.surround, 0.0f, 2.0f);
-    if (body.hasProperty ("even")) u.even = (bool) body.getProperty ("even", false);
+    if (body.hasProperty ("even")) (source.isSaid() ? source.even : u.even) = (bool) body.getProperty ("even", false);
     u.crossover = juce::jmax (0.0f, cutFrom (numberOr (body, "crossover", u.crossover, 0.0f, 200.0f)));
 
     juce::Array<juce::var> changed;

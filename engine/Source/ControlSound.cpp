@@ -97,7 +97,12 @@ void ControlServer::addSoundRoutes()
     server->Post ("/api/routing", [this] (const httplib::Request& req, httplib::Response& res)
     {
         const std::lock_guard<std::recursive_mutex> lk (stateMtx);
-        if (const auto body = parseBody (req); ! isOutdated (body)) { applyRouter (engine.getRouter(), body); persistState(); }
+        if (const auto body = parseBody (req); ! isOutdated (body))
+        {
+            applyRouter (engine.getRouter(), body);
+            if (source.isSaid() && body.hasProperty ("matrix")) applyPlan (engine.getCurrentOutputUid());      // the wires of left and right count for a mix, too
+            persistState();
+        }
         reply (res, routerToVar (engine.getRouter(), Router::kMaxIn, engine.getNumRouterOutputs()));
     });
 
@@ -124,7 +129,7 @@ void ControlServer::addSoundRoutes()
         auto* o = parsed.getDynamicObject();
         const juce::String name = o != nullptr ? o->getProperty ("name").toString().trim() : juce::String();
         if (name.isEmpty()) return refuse (res, 400, "name required");
-        config.savePreset (name, fullStateJson (engine, false));   // EQ + routing (no audio format)
+        config.savePreset (name, fullStateJson (engine, false, sourceToVar (true)));   // EQ + routing (no audio format)
         ++presetChanges;
         reply (res, presetsList());
     });
@@ -143,7 +148,11 @@ void ControlServer::addSoundRoutes()
         if (o->getProperty ("only").toString() == "eq")
             applySwitched (engine.getEq(), preset.getProperty ("eq", preset));
         else
+        {
             applyFull (engine, preset);   // EQ + routing (or legacy EQ-only)
+            // Presets from before 1.4 know no format. What they sounded like was made with the wires.
+            if (preset.hasProperty ("eq")) { applySource (preset.getProperty ("source", {})); applyPlan (engine.getCurrentOutputUid()); }
+        }
         currentPresetLabel = name;   // reflect the loaded preset in the indicator
         persistState();
         // Return both so the UI can refresh EQ and routing.
@@ -236,7 +245,7 @@ void ControlServer::addSoundRoutes()
     {
         const std::lock_guard<std::recursive_mutex> lk (stateMtx);
         reply (res, routerToVar (engine.getInput().getRouter(),
-            engine.getInput().getNumInputChannels(), Router::kMaxOut));
+            engine.getInput().getNumInputChannels(), InputEngine::kMaxOut, InputEngine::kMaxOut));
     });
 
     server->Post ("/api/routing/in", [this] (const httplib::Request& req, httplib::Response& res)
@@ -245,7 +254,7 @@ void ControlServer::addSoundRoutes()
         applyRouter (engine.getInput().getRouter(), parseBody (req));
         persistState();
         reply (res, routerToVar (engine.getInput().getRouter(),
-            engine.getInput().getNumInputChannels(), Router::kMaxOut));
+            engine.getInput().getNumInputChannels(), InputEngine::kMaxOut, InputEngine::kMaxOut));
     });
 
     // --- Input meters (physical in pre-process, VSC destination post) ---
@@ -253,7 +262,7 @@ void ControlServer::addSoundRoutes()
     {
         const auto m = engine.getInput().getMeters();
         replyText (res, "{\"inputs\":" + numbers (m.inputs.data(), (size_t) juce::jlimit (0, (int) Router::kMaxIn, engine.getInput().getNumInputChannels()), 4)
-                        + ",\"outputs\":" + numbers (m.outputs.data(), Router::kMaxOut, 4) + "}");
+                        + ",\"outputs\":" + numbers (m.outputs.data(), InputEngine::kMaxOut, 4) + "}");
     });
 
     // Output monitor controls: mono / dim / mute. Transient (not persisted).
@@ -376,7 +385,7 @@ void ControlServer::addDeviceRoutes()
         root->setProperty ("bufferSize",  s.bufferSize);
         root->setProperty ("sampleRates", numArr (s.sampleRates));
         root->setProperty ("bufferSizes", numArr (s.bufferSizes));
-        return juce::JSON::toString (juce::var (root.get()));
+        return juce::var (root.get());
     };
 
     server->Get ("/api/audio-settings", [audioSettingsJson] (const httplib::Request&, httplib::Response& res)
@@ -401,7 +410,8 @@ void ControlServer::addDeviceRoutes()
     auto micMonitorJson = [this]
     {
         juce::Array<juce::var> blocked;
-        for (bool b : engine.getInput().getRouter().getBlocked()) blocked.add (b);
+        const auto all = engine.getInput().getRouter().getBlocked();
+        for (size_t i = 0; i < (size_t) InputEngine::kMaxOut; ++i) blocked.add (all[i]);
         juce::DynamicObject::Ptr o = new juce::DynamicObject();
         o->setProperty ("on", engine.isMicMonitoring());
         o->setProperty ("blocked", blocked);

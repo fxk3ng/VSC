@@ -7,6 +7,7 @@ import { useRouting } from './useRouting'
 import { useApps, type Ducking as Rules } from './useApps'
 import { useDevices, type Remote } from './useDevices'
 import { useSteps } from './useSteps'
+import { useSource } from './useSource'
 import { Band, intToLfoShape, intToType, lfoShapeToInt, typeToInt } from './dsp'
 import { AutoEqFilter, AutoEqModel, EMPTY_CATALOG, loadCatalog, modelLabel, modelToBands, updateCatalog } from './autoeq'
 import { baseOf, CHANGED, measuredWith, NO_ROOM, NONE, TAIL, useLibrary } from './library'
@@ -262,6 +263,7 @@ export function useEngine() {
     routingOut.load()
   }
   const setup = useSpeakerSetup(!phones && view !== 'apps' && view !== 'mic', `${output} ${listening.now}`, takeBus)
+  const source = useSource(view === 'routing' || view === 'speakers', `${output} ${listening.now}`, (what, back) => setup.step(what, back))
 
   const loadEq = () => get('/api/eq').then((d) => { applyOut(d); setBypassOut(d.bypass ?? d.on === false); return d })
   const loadIn = () => { get('/api/eq/in').then((d) => { applyIn(d); setBypassIn(!!d.bypass) }).catch(() => {}); routingIn.load() }
@@ -592,7 +594,7 @@ export function useEngine() {
     connected, unpaired, problem, setProblem, showSettings, setShowSettings, viz, setViz, presets, presetError, presetAll, setPresetAll, activePreset, catalog, catalogMissing, hpFilter, setHpFilter, updating, updateMsg, view, setView,
     rack, bypass, canUndo, routing, numCh, routeTo, stepRouting, micSteps, takenOver, bands, undo, patchBand: useStable(patchBand), addBand: useStable(addBand), removeBand: useStable(removeBand),
     plugins, micPart, setMicPart, lib, setupFrom, setSetupFrom, part, setPart, tab, setTab, toUse, settle, bypassed, clearStage, renamed,
-    pair, playsOn, at, rackRoom, room, bus, outs, setup, phones,
+    pair, playsOn, at, rackRoom, room, bus, outs, setup, source, phones,
     toggleBypass, switchSection, savePreset, applyCorrection, swapCorrection, listening, listen, speakers, speakerMsg, speakerBusy, loadSpeakers, applySpeaker, loadPreset, doUpdateCatalog, deletePreset, removeTrim,
   }
 }

@@ -2,10 +2,12 @@
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "AudioEngine.h"
 #include "ControlServer.h"
+#include "Platform.h"
 
-// The content of the app window: the web interface in the web view of macOS, from
+// The content of the app window: the web interface in the web view of the system, from
 // the same local address that browsers and paired devices use. Until the page is
-// there, or if it cannot be, the window says what is going on.
+// there, or if it cannot be, the window says what is going on. On Linux the web view
+// (WebKitGTK) may be missing; then a browser takes its place.
 class ControlsView : public juce::Component,
                      private juce::Timer
 {
@@ -18,8 +20,9 @@ public:
         startTimer (1000);
     }
 
-    // Beside the visible area until the page is drawn, so that no white page flashes up.
-    void resized() override { page.setBounds (getLocalBounds().withX (loaded ? 0 : getWidth())); }
+    // Beside the visible area until the page is drawn, so that no white page flashes up. And a
+    // little narrower there: on Linux the page only follows when its size changes, too.
+    void resized() override { page.setBounds (loaded ? getLocalBounds() : getLocalBounds().withX (getWidth()).withTrimmedRight (1)); }
 
     void paint (juce::Graphics& g) override
     {
@@ -29,6 +32,8 @@ public:
         g.setFont (juce::Font (juce::FontOptions().withHeight (16.0f)));
         g.drawFittedText (message, getLocalBounds().reduced (40), juce::Justification::centred, 6);
     }
+
+    void mouseUp (const juce::MouseEvent&) override { if (! platform::hasWebView()) Page::openOutside (server.getLocalUrl()); }
 
     static juce::Colour background() { return juce::Colour (0xff17181a); }
 
@@ -63,7 +68,6 @@ private:
 
     void timerCallback() override
     {
-        server.retryIfNotListening();   // for browsers and paired devices too, so also when the page is there
         if (loaded) return;
         if (! server.isListening())
         {
@@ -74,6 +78,13 @@ private:
         else if (! requested)
         {
             requested = true;
+            if (! platform::hasWebView())
+            {
+                Page::openOutside (server.getLocalUrl());
+                show ("The controls are open in your browser. Click here to open them again:\n" + server.getLocalUrl()
+                      + "\n\nTo have them in this window, install WebKitGTK (libwebkit2gtk-4.1).");
+                return;
+            }
             page.goToURL (server.getLocalUrl() + "/?window");
         }
     }

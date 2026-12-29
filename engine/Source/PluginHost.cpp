@@ -65,7 +65,9 @@ private:
 PluginHost::PluginHost (PluginSlot& playbackSlot, PluginSlot& recordingSlot) : slots { &playbackSlot, &recordingSlot }
 {
     formats.addFormat (new juce::VST3PluginFormat());
+   #if JUCE_PLUGINHOST_AU
     formats.addFormat (new juce::AudioUnitPluginFormat());
+   #endif
 }
 
 PluginHost::~PluginHost() { shutdown(); }
@@ -176,7 +178,11 @@ juce::StringArray PluginHost::filesToSearch()
 juce::int64 PluginHost::changeTime (const juce::File& f)
 {
     juce::int64 t = 0;
+   #if JUCE_MAC
     for (auto* part : { "", "Contents", "Contents/Info.plist", "Contents/MacOS" })
+   #else
+    for (auto* part : { "", "Contents", "Contents/moduleinfo.json", "Contents/x86_64-linux", "Contents/aarch64-linux" })
+   #endif
         t = juce::jmax (t, (*part == 0 ? f : f.getChildFile (part)).getLastModificationTime().toMilliseconds());
     return t;
 }
@@ -478,6 +484,7 @@ juce::String PluginHost::showWindow (Chain c, bool show)
     {
         if (! show) { if (windows[c] != nullptr) windows[c]->closeButtonPressed(); return; }
         if (live[c] == nullptr) { err = "No plugin is running here."; return; }
+        if (juce::Desktop::getInstance().getDisplays().displays.isEmpty()) { err = "The window of the plugin needs a screen on the computer that VSC runs on."; return; }
         juce::String title;
         { std::lock_guard<std::mutex> lk (m); title = uses[c].name + (c == playback ? " (playback)" : " (microphone)"); windowOpen[c] = true; }
         if (windows[c] == nullptr) windows[c] = std::make_unique<Window> (*this, c, *live[c], title);

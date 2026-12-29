@@ -4,11 +4,32 @@
 #include "../Source/PluginHost.h"
 #include "../Source/Biquad.h"
 #include <cstdio>
+#include <cstdlib>
+#include <dlfcn.h>
 #include <pthread.h>
 #include <thread>
 
-// Every allocation is reported here by the system, whoever makes it.
+void allocated() noexcept;
+
+// Every allocation is reported, whoever makes it: macOS does that by itself, on Linux all of them come here.
+#if JUCE_MAC
 extern "C" { extern void (*malloc_logger) (uint32_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uint32_t); }
+static void watchAllocations() { malloc_logger = [] (uint32_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uint32_t) { allocated(); }; }
+#else
+extern "C"
+{
+    void* __libc_malloc (size_t);
+    void* __libc_calloc (size_t, size_t);
+    void* __libc_realloc (void*, size_t);
+    void  __libc_free (void*);
+    __attribute__ ((visibility ("default"))) void* malloc (size_t n) noexcept            { allocated(); return __libc_malloc (n); }
+    __attribute__ ((visibility ("default"))) void* calloc (size_t n, size_t s) noexcept  { allocated(); return __libc_calloc (n, s); }
+    __attribute__ ((visibility ("default"))) void* realloc (void* p, size_t n) noexcept  { allocated(); return __libc_realloc (p, n); }
+    __attribute__ ((visibility ("default"))) void free (void* p) noexcept                { if (p != nullptr) allocated(); __libc_free (p); }
+}
+static std::atomic<bool> watching { false };
+static void watchAllocations() { watching = true; }
+#endif
 
 namespace
 {
@@ -194,6 +215,7 @@ namespace
         return {};
     }
 
+   #if JUCE_MAC
     // Apple's own Audio Units are on every Mac.
     void audioUnits (const juce::File& folder, const juce::File& checker)
     {
@@ -224,6 +246,7 @@ namespace
         }
         settings.deleteRecursively();
     }
+   #endif
 
     void realOne (const juce::File& folder, const juce::File& checker)
     {
@@ -245,8 +268,11 @@ namespace
             check (mic.error (0, 0.5, 0, 4800) < 1e-5, "real VST3, microphone with one channel", mic.error (0, 0.5, 0, 4800));
             const auto stored = juce::JSON::parse (settings.getChildFile ("plugins.json"));
             check (stored["playback"]["id"].toString() == id && ! settings.getChildFile ("plugin-starting.txt").loadFileAsString().isEmpty(), "written down, with a note that it is starting", 1);
-            h.showWindow (PluginHost::playback, true); wait (200);
-            check ((bool) h.status()["playback"]["window"], "its window opens", 1);
+            const auto answer = h.showWindow (PluginHost::playback, true); wait (200);
+            if (juce::Desktop::getInstance().getDisplays().displays.isEmpty())
+                check (answer.isNotEmpty() && ! (bool) h.status()["playback"]["window"], "no screen: its window cannot open, and VSC says so", 1);
+            else
+                check ((bool) h.status()["playback"]["window"], "its window opens", 1);
             h.showWindow (PluginHost::playback, false);
             check (! (bool) h.status()["playback"]["window"], "and closes", 1);
             h.setOn (PluginHost::playback, false); wait (200);
@@ -289,14 +315,34 @@ namespace
     }
 }
 
+void allocated() noexcept
+{
+   #if ! JUCE_MAC
+    if (! watching) return;                                   // the key does not exist yet
+   #endif
+    if (pthread_getspecific (audioKey) != nullptr) ++allocations;
+}
+
 int main (int argc, char** argv)
 {
     std::setvbuf (stdout, nullptr, _IOLBF, 0);                       // also up to a crash
     const juce::ScopedJuceInitialiser_GUI juceIsUp;
-    malloc_logger = [] (uint32_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uint32_t) { if (pthread_getspecific (audioKey) != nullptr) ++allocations; };
+   #if JUCE_LINUX
+    // JUCE does this for apps. Without a window manager, X11 would end the program for a property that does not exist.
+    if (auto* x = dlopen ("libX11.so.6", RTLD_NOW))
+        if (auto set = (void* (*) (int (*) (void*, void*))) dlsym (x, "XSetErrorHandler")) set ([] (void*, void*) { return 0; });
+   #endif
+    watchAllocations();
+    inAudio (true); { void* volatile some = std::malloc (1000); std::free (some); } inAudio (false);
+    check (allocations > 0, "(an allocation on the audio thread is noticed)", allocations);
+    allocations = 0;
     withoutPlugin(); delays(); exchanges(); failure(); channels();
     check (allocations == 0, "none of this asks for memory on the audio thread", allocations);
-    if (argc > 2) { const juce::File folder { juce::String::fromUTF8 (argv[1]) }; const juce::File checker { juce::String::fromUTF8 (argv[2]) }; latencyByItself (folder); realOne (folder, checker); audioUnits (folder, checker); }
+    if (argc > 2) { const juce::File folder { juce::String::fromUTF8 (argv[1]) }; const juce::File checker { juce::String::fromUTF8 (argv[2]) }; latencyByItself (folder); realOne (folder, checker);
+       #if JUCE_MAC
+        audioUnits (folder, checker);
+       #endif
+    }
     std::printf ("note  allocations by real plugins on the audio thread: %d\n", allocations.load());
     std::printf ("\n%s (%d failed)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;

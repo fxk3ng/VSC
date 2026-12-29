@@ -21,13 +21,14 @@
 class BassManager
 {
 public:
-    static constexpr int kSignals = 8, kSub = 3;            // the order of Upmix::Shape
+    static constexpr int kSignals = 16, kSub = 3;           // the order of Upmix::Shape
 
     struct Settings
     {
         std::array<float, kSignals> cut {};                 // Hz, 0 = full range
-        std::array<float, kSignals> weight { 1, 1, 1, 1, 1, 1, 1, 1 };   // of its bass in the subwoofer
+        std::array<float, kSignals> weight;                 // of its bass in the subwoofer
         float lfe = 1.0f;
+        Settings() { weight.fill (1.0f); }
     };
 
     void set (const Settings& s) { const std::lock_guard<std::mutex> lk (mtx); published.write (s); }   // any thread but the audio thread

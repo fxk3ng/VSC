@@ -20,10 +20,10 @@ const tab = (id: number, title: string, color: string, peak: number, volume: num
 const NAMES: [string, string][] = [['Test phones', 'Headphone amp'], ['Test desk', 'Desk speakers'], ['Test interface', 'Studio interface']]
 
 // Starts it, with three outputs for the three modes.
-export async function startEngine(signal = true) {
+export async function startEngine(signal: boolean | 'all' = true) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'vsc-pictures-')), port = 18100 + Math.floor(Math.random() * 800), base = `http://127.0.0.1:${port}`
   fs.mkdirSync(`${home}/plugins`); fs.writeFileSync(`${home}/outputs`, 'phones|2\ndesk|2\ninterface|10\n')
-  const engine = spawn(APP, [], { stdio: 'ignore', env: { ...process.env, CFFIXED_USER_HOME: home, VSC_TEST_NO_AUDIO: '1', ...(signal ? { VSC_TEST_SIGNAL: '1' } : {}), VSC_TEST_PORT: `${port}`, VSC_TEST_OUTPUTS: `${home}/outputs`, VSC_TEST_PLUGINS: `${home}/plugins` } })
+  const engine = spawn(APP, [], { stdio: 'ignore', env: { ...process.env, CFFIXED_USER_HOME: home, VSC_TEST_NO_AUDIO: '1', ...(signal ? { VSC_TEST_SIGNAL: signal === 'all' ? 'all' : '1' } : {}), VSC_TEST_PORT: `${port}`, VSC_TEST_OUTPUTS: `${home}/outputs`, VSC_TEST_PLUGINS: `${home}/plugins` } })
   const send = async (url: string, body?: any) => {
     const raw = body instanceof Uint8Array, r = await fetch(base + url, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' }, body: raw ? Buffer.from(body) : JSON.stringify(body) })
     if (!r.ok) throw new Error(`${url}: ${r.status} ${await r.text()}`)
@@ -36,8 +36,9 @@ export async function startEngine(signal = true) {
   return { base, send, stop }
 }
 
-export async function stage(page: Page) {
-  const { base, send, stop } = await startEngine()
+// signal: what the apps play. all: noise in every channel.
+export async function stage(page: Page, signal: true | 'all' = true) {
+  const { base, send, stop } = await startEngine(signal)
 
   let apps = [app(1, 'Spotify', 'com.spotify.client', '#1f9d55', 'full', 0.45), app(2, 'Firefox', 'org.mozilla.firefox', '#d9622b', 'extension', 0.3), app(3, 'Zoom', 'us.zoom.xos', '#2f6fed', 'none', 0.12, 1.33),
     app(4, 'Games', 'com.example.games', '#8a5a2b', 'none', 0.3, 0.5), app(5, 'Mail', 'com.example.mail', '#4a5bd4', 'none', 0)]
