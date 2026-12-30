@@ -96,6 +96,22 @@ corrections from [Spinorama](https://www.spinorama.org).
 **🔈 Subwoofers.** Any number, with crossover, level, delay and phase. From a measurement VSC sets them up so that all seats
 sound alike, or so that those at the back wall absorb the bass.
 
+**🎚 Real faders.** Give any fader of VSC to a fader or knob of a MIDI device: click it, move the control, done. For apps, tabs, channels,
+loudspeakers and the EQ, also with the window closed.
+
+<img src="docs/images/midi.png" alt="Volumes of apps with the MIDI control of each, and a strip that says: now move a fader or knob on your device for Games">
+
+**🪟 Out of the way.** Close the window and VSC goes on. Its icon in the menu bar has the volume of every app and tab, the master, your
+scenes, and the way back to the window. Hold ⌥ while you click it for devices, sample rate, buffer, EQ presets and exact levels.
+
+<p align="center"><img src="docs/images/menu.png" width="380" alt="The panel under the icon in the menu bar: headphones or loudspeakers, the master, Mono, Dim, EQ, scenes, and the volumes of apps and browser tabs"></p>
+
+**📱 Remote for Android.** Your apps and tabs as large tiles: swipe one sideways and it gets louder or quieter. The master is always under your
+thumb, and **Master** or **Slave** decides for each app and tab who gets quieter for whom. Headphones, loudspeakers, corrections, EQ and Routing
+have pages made for the phone. Scan a code once and it is paired.
+
+<p align="center"><img src="docs/images/android.png" width="760" alt="Three pages of the app on a phone: the mixer with scenes, ducking, apps and tabs and the master at the bottom; the sound with headphones or loudspeakers and the corrections; the EQ with one band to edit"></p>
+
 **🎙️ Microphone and plugins.** Equalize a microphone and record the result. Put a VST3 plugin, or on a Mac an Audio Unit, into
 the playback and one into the recording.
 
@@ -109,6 +125,7 @@ the playback and one into the recording.
 | **or Linux** | with PipeWire 0.3.65 or newer and WirePlumber, on Intel, AMD or ARM: Ubuntu 24.04, Debian 12, Fedora, and newer ones |
 | **Volume for browser tabs** | the browser plugin that comes with VSC, for Firefox, Chrome, Brave, Edge and other Chromium browsers |
 | **Measuring** | a microphone, best a measurement microphone with its calibration file |
+| **Remote for Android** | Android 8 or newer, in the same network. Any other phone or tablet can use its browser instead |
 | **More than two loudspeakers** | an audio interface with enough outputs |
 
 **VSC is young.** So far it has been used on one Mac. The Linux version is new and has been tested in virtual machines only. The multichannel setup, the ways to combine subwoofers and
@@ -138,8 +155,8 @@ To check your download first, run `shasum -a 256` with the file in Terminal and 
 
 1. Download the file for your system from the [latest release](https://github.com/fxk3ng/VSC/releases/latest) and install it in a terminal. For a computer with an
    ARM processor take the one with `arm64` or `aarch64` in its name.
-   - Ubuntu, Debian, Mint: `sudo apt install ./vsc_1.4.0_amd64.deb`
-   - Fedora: `sudo dnf install ./vsc-1.4.0-1.x86_64.rpm`
+   - Ubuntu, Debian, Mint: `sudo apt install ./vsc_1.5.0_amd64.deb`
+   - Fedora: `sudo dnf install ./vsc-1.5.0-1.x86_64.rpm`
    - Others: unpack the `.tar.gz` anywhere and start `usr/bin/vsc`
 2. Open **VSC** from your applications.
 3. The setup guide in the window shows what is left: choose your loudspeakers or headphones, then click **Use VSC as the output**.
@@ -148,6 +165,15 @@ There is no driver: the sound device is there while VSC runs. When you quit VSC,
 Without WebKitGTK the controls open in your browser instead of a window.
 
 **Remove:** `sudo apt remove vsc` or `sudo dnf remove vsc`. Your settings stay in `~/.config/VSC`.
+
+## Install the remote for Android
+
+1. On the phone, download `VSC-Remote-1.5.0.apk` from the [latest release](https://github.com/fxk3ng/VSC/releases/latest) and open it. Android asks once whether your
+   browser may install apps.
+2. On the computer, open **VSC > Settings > Other devices** and switch on **Allow control from paired devices in your network**.
+3. In the app, tap **Scan the code**.
+
+It asks for the camera to scan the code, and for nothing else. Without the camera, paste the link that is next to the code.
 
 ## Browser tabs
 
@@ -180,7 +206,7 @@ measurement, the subwoofers and the advice for your room, with the papers behind
 You need Xcode, CMake 3.22 and Node 20 or newer.
 
 ```sh
-scripts/build_release.sh      # installer, browser plugins, source and checksums, into release/
+scripts/build_release.sh      # installer, browser plugins, Android app, source and checksums, into release/
 ctest --test-dir engine/build # after scripts/build_engine.sh
 ```
 

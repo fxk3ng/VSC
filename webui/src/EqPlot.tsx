@@ -1,6 +1,7 @@
 import type React from 'react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Band, HAS_GAIN, TYPE_LABEL, responseDb } from './dsp'
+import { TOUCH } from './phone'
 import { usePoll } from './usePoll'
 
 const F_MIN = 20, F_MAX = 20000
@@ -125,9 +126,17 @@ export default memo(function EqPlot({ bands, fs, side, bypass, signal, curves, r
     return { sum: path(bands), each: bands.map((b) => (b.enabled ? path([b], b.id !== selectedId) : '')), ref: reference?.length ? path(reference) : '', other: (other ?? []).map((b) => path(b)) }
   }, [bands, reference, other, fs, g, selectedId])
 
-  const at = (e: { clientX: number; clientY: number }) => {
-    const r = svg.current!.getBoundingClientRect(), z = r.width / size.w   // see Zoom.tsx
+  const from = useRef<DOMRect>()                                        // where the drawing was when a point was grabbed: see RoutingView.tsx
+  const at = (e: { clientX: number; clientY: number }, r = svg.current!.getBoundingClientRect()) => {
+    const z = r.width / size.w   // see Zoom.tsx
     return { f: Math.round(clamp(g.f((e.clientX - r.left) / z), F_MIN, F_MAX)), db: Math.round(clamp(g.db((e.clientY - r.top) / z), -24, 24) * 10) / 10 }
+  }
+
+  // A finger covers several points: it takes the nearest one, and moves it from where it is.
+  const off = useRef({ x: 0, y: 0 })
+  const nearest = (e: { clientX: number; clientY: number }) => {
+    const r = from.current!, z = r.width / size.w
+    return bands.map((b) => ({ id: b.id, x: r.left + g.x(b.frequency) * z - e.clientX, y: r.top + g.y(HAS_GAIN[b.type] ? b.gainDb : 0) * z - e.clientY })).reduce((a, b) => (Math.hypot(b.x, b.y) < Math.hypot(a.x, a.y) ? b : a))
   }
 
   // The wheel sets Q. React listens passively, so scrolling the page could not be
@@ -197,14 +206,15 @@ export default memo(function EqPlot({ bands, fs, side, bypass, signal, curves, r
               tabIndex={0} role="slider" aria-label={`Band ${i + 1}, ${TYPE_LABEL[b.type]}`} aria-valuemin={-24} aria-valuemax={24} aria-valuenow={gain}
               aria-valuetext={`${hzText(b.frequency)}, ${dbText(gain)} dB, Q ${b.q.toFixed(2)}`}
               onFocus={() => onSelect(b.id)} onKeyDown={(e) => key(e, b)}
-              onPointerDown={(e) => { if (e.button) return; drag.current = b.id; onSelect(b.id); e.currentTarget.setPointerCapture(e.pointerId) }}
+              onPointerDown={(e) => { if (e.button) return; from.current = svg.current!.getBoundingClientRect(); const got = e.pointerType === 'touch' ? nearest(e) : { id: b.id, x: 0, y: 0 }; drag.current = got.id; off.current = got; onSelect(got.id); e.currentTarget.setPointerCapture(e.pointerId) }}
               onPointerMove={(e) => {
-                if (drag.current !== b.id) return
-                const p = at(e)
-                onChange(b.id, HAS_GAIN[b.type] ? { frequency: p.f, gainDb: p.db } : { frequency: p.f })
+                const t = e.currentTarget.hasPointerCapture(e.pointerId) && bands.find((x) => x.id === drag.current)
+                if (!t) return
+                const p = at({ clientX: e.clientX + off.current.x, clientY: e.clientY + off.current.y }, from.current)
+                onChange(t.id, HAS_GAIN[t.type] ? { frequency: p.f, gainDb: p.db } : { frequency: p.f })
               }}
               onPointerUp={dropped} onPointerCancel={dropped}>
-              <circle r={sel ? 13 : 11} />
+              {TOUCH && <circle className="grip" r={24} />}<circle r={sel ? 13 : 11} />
               <text y={4.5} textAnchor="middle">{i + 1}</text>
             </g>
           )

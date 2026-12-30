@@ -8,7 +8,7 @@ if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "14.4" CACHE STRING "Minimum macOS version" FORCE)
 endif()
 
-project(VSCEngine VERSION 1.4.0 LANGUAGES C CXX)
+project(VSCEngine VERSION 1.5.0 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJC OBJCXX)
     set(VSC_SYSTEM mac)
@@ -124,7 +124,9 @@ target_sources(VSCEngine PRIVATE
     Source/ControlSource.cpp
     Source/ControlApps.cpp
     Source/ControlMeasure.cpp
+    Source/ControlMidi.cpp
     Source/ControlSync.cpp
+    Source/MidiDevices.cpp
 )
 
 # What differs from system to system, behind the same headers.
@@ -139,10 +141,11 @@ if(APPLE)
         Source/mac/NowPlaying.mm        # track metadata from player apps (AppleScript)
         Source/mac/Permissions.mm
         Source/mac/BrowserSetup.mm
+        Source/mac/MenuBar.mm           # the icon in the menu bar and its panel
         Source/mac/AudioUnits.mm
     )
     # Objective-C++ with ARC. (AudioUnits.mm manages its memory itself.)
-    set_source_files_properties(Source/mac/AppMixer.mm Source/mac/MediaControl.mm Source/mac/NowPlaying.mm Source/mac/Permissions.mm Source/mac/BrowserSetup.mm
+    set_source_files_properties(Source/mac/AppMixer.mm Source/mac/MediaControl.mm Source/mac/NowPlaying.mm Source/mac/Permissions.mm Source/mac/BrowserSetup.mm Source/mac/MenuBar.mm
                                 PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 else()
     find_package(PkgConfig REQUIRED)
@@ -156,12 +159,13 @@ else()
         Source/linux/AppMixer.cpp       # per-app mixer (the volumes of the streams)
         Source/linux/Players.cpp        # per-app transport and track metadata (MPRIS)
         Source/linux/DesktopApps.cpp    # names and icons of apps, browsers, file manager
+        Source/linux/MenuBar.cpp        # the icon beside the clock and its panel
         Source/linux/AudioUnits.cpp     # there are none
         Source/linux/Small.cpp          # what a Mac needs and Linux does not
     )
     target_link_libraries(VSCEngine PRIVATE PkgConfig::PIPEWIRE PkgConfig::GIO)
-    # We talk to PipeWire ourselves, so JUCE needs neither ALSA nor JACK.
-    target_compile_definitions(VSCEngine PRIVATE JUCE_ALSA=0 JUCE_JACK=0)
+    # We talk to PipeWire ourselves, so ALSA is only for MIDI (DeviceList.cpp does not offer its sound devices).
+    target_compile_definitions(VSCEngine PRIVATE JUCE_ALSA=1 JUCE_JACK=0)
 endif()
 
 # The web UI is copied into the app. This path is only a fallback for development;
@@ -317,11 +321,18 @@ if(VSC_BUILD_TESTS)
         if(APPLE)
             add_executable(vsc_quit_app tests/quit_app.m)
             target_link_libraries(vsc_quit_app PRIVATE "-framework AppKit")
+            add_executable(vsc_windows tests/windows.m)
+            set_source_files_properties(tests/windows.m PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+            target_link_libraries(vsc_windows PRIVATE "-framework AppKit")
+            set(VSC_WINDOWS $<TARGET_FILE:vsc_windows>)
         else()
             add_executable(vsc_quit_app tests/quit_app.c)
         endif()
+        add_executable(vsc_midi_device tests/midi_device.cpp)
+        target_compile_definitions(vsc_midi_device PRIVATE JUCE_STANDALONE_APPLICATION=1 JUCE_USE_CURL=0 JUCE_JACK=0)
+        target_link_libraries(vsc_midi_device PRIVATE juce::juce_audio_devices juce::juce_recommended_warning_flags)
         add_test(NAME server_integration
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/server_integration.py"
-                         $<TARGET_FILE:VSCEngine> $<TARGET_FILE:vsc_quit_app> "${VSC_TEST_EFFECT}")
+                         $<TARGET_FILE:VSCEngine> $<TARGET_FILE:vsc_quit_app> "${VSC_TEST_EFFECT}" $<TARGET_FILE:vsc_midi_device> ${VSC_WINDOWS})
     endif()
 endif()

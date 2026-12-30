@@ -5,11 +5,12 @@ import '@fontsource/barlow-semi-condensed/latin-500.css'
 import '@fontsource/barlow-semi-condensed/latin-600.css'
 import '@fontsource/barlow-semi-condensed/latin-700.css'
 import './ui.css'
-import App from './App'
 import Crash from './Crash'
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
+// The panel of the icon in the menu bar is a page of its own (Menu.tsx).
+const page = new URLSearchParams(location.search).has('menu') ? import('./Menu') : import('./App')
+page.then(({ default: Page }) => ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <Crash of="page"><App /></Crash>
+    <Crash of="page"><Page /></Crash>
   </React.StrictMode>,
-)
+))

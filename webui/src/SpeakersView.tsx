@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { type Meters } from './RoutingView'
+import { type Meters, posToDb } from './RoutingView'
 import { useBars } from './meters'
 import { usePoll } from './usePoll'
 import SystemSetup from './SystemSetup'
-import { Btn, Check, Choice, Icon, NumField, Switch, Tabs } from './ui'
+import { Btn, Check, Choice, Icon, NumField, Range, Switch, Tabs } from './ui'
+import { Assignable } from './midi'
 import { Bus, layoutName, LAYOUTS, NAMES, OFF_DB, Role, rolesOf, Sub, Wires, wiresOf } from './speakerSetup'
 import { useLimited } from './SourceBar'
 import type { Engine } from './useEngine'
@@ -24,10 +25,10 @@ function Levels({ bus, box }: { bus: Bus; box: React.RefObject<HTMLDivElement> }
   return null
 }
 
-const Slide = (p: { name: string; title: string; value: number; min: number; max: number; step: number; unit: string; text?: string; disabled?: boolean; onSet: (v: number) => void }) => (
+const Slide = (p: { midi: [string, string]; place?: (at: number) => number; name: string; title: string; value: number; min: number; max: number; step: number; unit: string; text?: string; disabled?: boolean; onSet: (v: number) => void }) => (
   <label className="row slide" title={p.title}><span>{p.name}</span>
-    <input type="range" className="fader" min={p.min} max={p.max} step={p.step} value={p.value} disabled={p.disabled} aria-valuetext={p.text ?? `${p.value} ${p.unit}`} onChange={(x) => p.onSet(+x.target.value)} />
-    <b>{p.text ?? `${p.value} ${p.unit}`}</b></label>
+    <Assignable target={p.midi[0]} label={p.midi[1]} off={p.disabled} place={p.place}><Range className="fader" min={p.min} max={p.max} step={p.step} value={p.value} disabled={p.disabled} aria-valuetext={p.text ?? `${+p.value.toFixed(1)} ${p.unit}`} onChange={(x) => p.onSet(+x.target.value)} /></Assignable>
+    <b>{p.text ?? `${+p.value.toFixed(1)} ${p.unit}`}</b></label>
 )
 const NOISE_MS = 1200                                   // as in SpeakerNoise.h
 const CUTS = [40, 50, 60, 70, 80, 90, 100, 110, 120, 150, 200]
@@ -93,13 +94,13 @@ export default function SpeakersView({ e }: { e: Engine }) {
       </div>
       {plain ? <div><h3>Left and right</h3><p>They play directly. Correct them in EQ, connect and balance them in Routing.</p><p className="hint">With a subwoofer (2.1), its crossover, levels and distances are set here.</p></div> : <div>
         {many && <><h3 className="line">Upmix<Switch label="Upmix on" title="Switch it off to hear the difference (B)" on={u.upmix} onChange={(v) => change({ upmix: v })} /></h3>
-          <Slide name="Centre" title="How much of what both sides share, such as voices, moves into the centre" unit="%" min={0} max={100} step={1} value={Math.round(u.centre * 100)} disabled={!makes('C')} onSet={(v) => change({ centre: v / 100 })} />
-          <Slide name="Surround" title="How loud the room sound plays from the sides and the back. The top follows" unit="%" min={0} max={200} step={1} value={Math.round(u.surround * 100)} disabled={!makes('Ls') && !makes('Tl')} onSet={(v) => change({ surround: v / 100 })} />
+          <Slide midi={['setup:centre', 'Upmix, centre']} name="Centre" title="How much of what both sides share, such as voices, moves into the centre" unit="%" min={0} max={100} step={1} value={Math.round(u.centre * 100)} disabled={!makes('C')} onSet={(v) => change({ centre: v / 100 })} />
+          <Slide midi={['setup:surround', 'Upmix, surround']} name="Surround" title="How loud the room sound plays from the sides and the back. The top follows" unit="%" min={0} max={200} step={1} value={Math.round(u.surround * 100)} disabled={!makes('Ls') && !makes('Tl')} onSet={(v) => change({ surround: v / 100 })} />
           <div className="line even"><Check on={u.even} disabled={!upmix && !said} onChange={(even) => change({ even })} title={said ? 'As loud as the source on loudspeakers of its own, in ITU-R BS.1770' : 'Switching the upmix on and off then changes the sound, but not the loudness'}>{said ? `As loud as ${src!.format}` : 'As loud as stereo'}</Check>
             <b title="What VSC adds for that">{(upmix || said) && u.even && u.evenDb !== undefined ? `${u.evenDb > 0 ? '+' : ''}${u.evenDb.toFixed(1)} dB` : ''}</b></div>
           <p className="hint" role="status">{(upmix || said) && u.even && full ? 'The loudest peaks get turned down now. Lower the volume a little.'  : said ? `${upmix && src!.made.length ? `Adds what ${src!.format} does not have: ${src!.made.join(', ')}` : upmix ? `${src!.format} has all of these, so nothing is added` : `${src!.format} is mixed to these loudspeakers`}. The format is set in Routing.` : upmix ? `Makes every channel from stereo. The sound is ${Math.round(u.delayMs)} ms late.` : `Apps play each channel as it is, and stereo stays in front.${isLinux(e.remote.platform) ? '' : ' For 5.1 or 7.1 films, set that up for VSC in Audio MIDI Setup.'}`}</p></>}
         <h3>Bass</h3>
-        <Slide name="Crossover" title={bass ? 'Below this, the subwoofer plays' : 'Below this, only left and right play'} unit="Hz" min={40} max={200} step={5} value={Math.max(40, Math.round(u.crossover))} disabled={!bass && !upmix} onSet={(v) => change({ crossover: v })} />
+        <Slide midi={['setup:crossover', 'Crossover']} name="Crossover" title={bass ? 'Below this, the subwoofer plays' : 'Below this, only left and right play'} unit="Hz" min={40} max={200} step={5} value={Math.max(40, Math.round(u.crossover))} disabled={!bass && !upmix} onSet={(v) => change({ crossover: v })} />
         <p className="hint">{bass ? `Bass goes to the subwoofer${several ? 's' : ''}.` : `${u.sub ? 'The subwoofer is not connected, so ' : ''}${upmix ? 'bass stays in left and right.' : 'every loudspeaker plays its own bass.'}`.replace(/^./, (c) => c.toUpperCase())}</p>
         <h3>{NAMES[open]}</h3>
         <div className="line">
@@ -110,7 +111,7 @@ export default function SpeakersView({ e }: { e: Engine }) {
           {s.wires.length > 1 && <option value="more" disabled>{s.wires.join(' and ')}</option>}
           <option value={0}>Not connected</option>
           {channels.map((c) => <option key={c} value={c}>{label(c)}</option>)}</select></label>}
-        <Slide name="Level" title={open === 'Sub' ? 'Receivers and many subwoofers add 10 dB by themselves, so it starts at -10' : 'The level of this loudspeaker'} unit="dB" text={s.level <= OFF_DB ? 'Off' : undefined} min={-40} max={6} step={0.5} value={s.level} onSet={(level) => set({ level })} />
+        <Slide midi={[`speaker:${open}`, NAMES[open]]} place={(at) => Math.max(0, posToDb(at) + 40) / 46} name="Level" title={open === 'Sub' ? 'Receivers and many subwoofers add 10 dB by themselves, so it starts at -10' : 'The level of this loudspeaker'} unit="dB" text={s.level <= OFF_DB ? 'Off' : undefined} min={-40} max={6} step={0.5} value={s.level} onSet={(level) => set({ level })} />
         <label className="row slide" title={s.placed || !s.wires.length ? 'From the loudspeaker to your seat. The sound of nearer ones waits, so that all arrive together' : `This channel has the distance of ${NAMES[u.outs.find((o) => o.channel === s.wires[0])?.plays[0] ?? open].toLowerCase()}`}><span>Distance</span><span className="num"><NumField label="Distance in cm" value={s.distance} min={10} max={2700} step={1} digits={0} disabled={!s.placed} onChange={(distance) => set({ distance })} />cm</span></label>
         {open !== 'Sub' && <label className="row slide" title="Its bass goes to the subwoofer below this"><span>Bass</span><select className="field" aria-label="Crossover of this loudspeaker" value={s.cut} disabled={!bass} onChange={(x) => set({ cut: +x.target.value })}>
           <option value={-1}>Common crossover, {Math.round(u.crossover)} Hz</option><option value={0}>Plays all of it</option>

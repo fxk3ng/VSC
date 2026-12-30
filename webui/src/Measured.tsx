@@ -7,7 +7,7 @@ import { SECONDS, Sweeps, useSweeps } from './sweeps'
 import { ArrivalPlot, COLORS, LevelPlot, Line } from './MeasurePlots'
 import { hzText } from './EqPlot'
 import { NAMES } from './speakerSetup'
-import { Btn, Choice, ConfirmBtn, NumField } from './ui'
+import { Btn, Choice, ConfirmBtn, NumField, Range } from './ui'
 import type { Engine } from './useEngine'
 
 // The view EQ, corrections from a measurement: which one, the target curve,
@@ -150,7 +150,7 @@ function Speaker({ e, st, sw, checked, setChecked }: { e: Engine; st: Stages; sw
     <More title="Reflections" now={`What arrives more than ${t.gateMs.toFixed(1)} ms late is left out`}>
         <div className="line">
           <label className="row">Leave out what arrives later than
-            <input type="range" className="fader" aria-label="Window in ms" aria-valuetext={`${t.gateMs} ms`} min={2} max={40} step={0.5} value={t.gateMs} onChange={(x) => live({ gateMs: +x.target.value })} /><b>{t.gateMs.toFixed(1)} ms</b></label>
+            <span className="at-fader"><Range className="fader" aria-label="Window in ms" aria-valuetext={`${t.gateMs} ms`} min={2} max={40} step={0.5} value={t.gateMs} onChange={(x) => live({ gateMs: +x.target.value })} /></span><b>{t.gateMs.toFixed(1)} ms</b></label>
           <label className="row">Always keep at least
             <select className="field" aria-label="Periods to keep" value={a.cycles} onChange={(x) => live({ cycles: +x.target.value })}>{[3, 6, 10, 15].map((c) => <option key={c} value={c} disabled={c < 6 && split <= 20}>{c} periods</option>)}</select></label>
         </div>

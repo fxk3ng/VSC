@@ -1,9 +1,12 @@
 // A stand-in for the VSC engine, for working on the UI and taking screenshots
 // without audio: node dev/mock-engine.mjs [folder to serve] [port]
 // It serves the built UI and answers the API with moving sample data.
+// PAIR=<32 letters and digits>: every client is another device, as for the app in android/. It needs
+// that pairing, and there are marks for what has changed. ICONS=<file>: pictures of the apps, {name: data URL}.
 import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 
 const root = path.resolve(process.argv[2] ?? 'dist')
 const port = Number(process.argv[3] ?? 8799)
@@ -22,7 +25,7 @@ const merged = (c, p) => ({ ...c, master: p.master ?? c.master, ...Object.fromEn
 let routing = { master: 1, inputs: strips(16), outputs: strips(2), matrix: matrix(16, 2, (i, o) => i === o), numInputs: 16, numOutputs: 2 }
 routing.inputs[2].gain = 0.5
 let routingIn = { master: 1, inputs: strips(1), outputs: strips(16), matrix: matrix(1, 16, (i, o) => o < 2), numInputs: 1, numOutputs: 16 }
-let mic = { on: false }
+let mic = { on: false }, asked = {}          // what the page wanted of the window around it
 let monitor = { mono: false, dim: false, mute: false }
 let settings = { remote: false, ip: '192.0.2.10', port, urls: [], local: true, notice: '', version: '1.3.0', autoProfiles: true,
   ducking: { enabled: true, db: 12, attackMs: 80, releaseMs: 400, triggers: ['us.zoom.xos'], exempt: ['org.whispersystems.signal-desktop'] } }
@@ -67,7 +70,7 @@ const GET = {
   '/api/presets': () => ({ presets }), '/api/scenes': () => ({ scenes, active: scene }), '/api/audio-settings': () => audio,
   '/api/setup': () => (process.env.FRESH ? { device: 'VSC 16ch', microphone: 'denied', selected: false, status: '' } : { device: 'VSC 16ch', microphone: 'granted', selected: true, status: '' }),
   '/api/mic-monitor': () => ({ on: mic.on, blocked: Array.from({ length: 16 }, (_, c) => !mic.on && !!routing.matrix[c]?.some(Boolean)) }),
-  '/api/monitor': () => monitor, '/api/feedback': () => feedback, '/api/settings': () => settings,
+  '/api/window': () => asked, '/api/monitor': () => monitor, '/api/feedback': () => feedback, '/api/settings': () => settings,
   '/api/spectrum': () => ({ in: spec(0), outMono: spec(-3), outL: spec(-5), outR: spec(-6) }), '/api/spectrum/in': () => ({ in: spec(-10), proc: spec(-14) }),
   '/api/meters': () => ({ inputs: Array.from({ length: 16 }, (_, i) => (i < 2 ? 0.4 * wobble(i) : 0)), outputs: [0.42 * wobble(1), 0.4 * wobble(2)] }),
   '/api/meters/in': () => ({ inputs: [0.2 * wobble(3)], outputs: Array.from({ length: 16 }, (_, i) => (i < 2 ? 0.2 * wobble(3) : 0)) }),
@@ -84,12 +87,13 @@ const POST = {
   '/api/plugins/switch': (b) => (plugins = { ...plugins, [b.chain]: { ...plugins[b.chain], on: b.on } }), '/api/plugins/channels': (b) => (plugins = { ...plugins, [b.chain]: { ...plugins[b.chain], first: b.first, count: b.count } }),
   '/api/listening': (b) => {
     if (b.device) listening = { ...listening, [b.mode]: { ...listening[b.mode], device: b.device, channel: b.channel ?? (b.device === listening[b.mode].device ? listening[b.mode].channel : 0) } }
-    else if (b.mode !== listening.now) { keptEq[listening.now] = eq; listening[listening.now].label = eq.preset; listening = { ...listening, now: b.mode }; eq = keptEq[b.mode] }
+    else if (b.mode !== listening.now) { keptEq[listening.now] = eq; listening[listening.now].label = eq.preset; listening = { ...listening, now: b.mode }; listening[b.mode] ??= { ...listening.loudspeakers, label: '' }; eq = keptEq[b.mode] ?? { ...eq, global: [], preset: '' } }
     return { listening, eq, preset: eq.preset, device: listening[listening.now].device }
   },
   '/api/eq': (b) => (eq = { ...eq, ...b, preset: b.label ?? '', bypass: b.on === undefined ? eq.bypass : !b.on }), '/api/eq/room': (b) => (eq.room = b), '/api/eq/room/bypass': (b) => { eq.room = { ...eq.room, on: !b.on }; return { bypass: b.on } }, '/api/eq/in': (b) => (eqIn = { ...eqIn, ...b }),
   '/api/eq/bypass': (b) => { eq.bypass = b.on; return { bypass: b.on } }, '/api/eq/in/bypass': (b) => { eqIn.bypass = b.on; return { bypass: b.on } },
   '/api/routing': (b) => (routing = merged(routing, b)), '/api/routing/in': (b) => (routingIn = merged(routingIn, b)), '/api/monitor': (b) => (monitor = { ...monitor, ...b }),
+  '/api/window': (b) => (asked = b),
   '/api/mic-monitor': (b) => { mic.on = b.on; return GET['/api/mic-monitor']() },
   '/api/audio-settings': (b) => (audio = { ...audio, ...b }), '/api/feedback': (b) => (feedback = { ...feedback, ...b }),
   '/api/settings/ducking': (b) => (settings = { ...settings, ducking: b }), '/api/settings/autoprofiles': (b) => (settings = { ...settings, autoProfiles: b.enabled }),
@@ -118,8 +122,22 @@ function measurements(what, query, raw) {
   if (what === '/delete') files.delete(name)
   return { name }
 }
+const token = process.env.PAIR ?? '', icons = process.env.ICONS ? JSON.parse(fs.readFileSync(process.env.ICONS)) : {}
+if (token) {
+  apps = apps.map((a) => ({ ...a, inUse: a.peak > 0, icon: icons[a.name] ?? a.icon }))
+  settings = { ...settings, remote: true, local: false, name: 'Studio-Mac', platform: 'mac' }
+  // As much of the loudspeakers as the app shows by itself.
+  let speakers = { upmix: true, layout: '7', sub: true }
+  GET['/api/speakers'] = () => ({ mode: listening.now, ...speakers }); POST['/api/speakers'] = (b) => { speakers = { ...speakers, ...b }; return GET['/api/speakers']() }
+  const parts = { sound: () => eq, speakers: () => speakers, presets: () => presets, monitor: () => monitor, routing: () => routing, scenes: () => [scenes, scene], output: () => listening, apps: () => apps, tabs: () => tabs, settings: () => settings }
+  GET['/api/changes'] = () => Object.fromEntries(Object.entries(parts).map(([k, f]) => [k, createHash('sha1').update(JSON.stringify(f())).digest('hex').slice(0, 12)]))
+}
 http.createServer((req, res) => {
   const { pathname: url, searchParams } = new URL(req.url, 'http://localhost')
+  if (token && !(req.headers.cookie ?? '').split('; ').includes('vsc_pair=' + token)) {
+    if (url === '/' && searchParams.get('pair') === token) { res.writeHead(200, { 'Content-Type': 'text/html', 'Set-Cookie': `vsc_pair=${token}; Path=/; HttpOnly; SameSite=Strict` }); return res.end("<script>location.replace('/')</script>") }
+    res.writeHead(401, { 'Content-Type': 'text/plain' }); return res.end('This device is not paired. On the Mac, open VSC > Settings > Other devices and use the pairing link shown there.')
+  }
   const json = (d) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(d ?? {})) }
   if (url === '/api/measurements/file' && req.method === 'GET') { res.writeHead(200, { 'Content-Type': 'application/octet-stream' }); return res.end(files.get(searchParams.get('name'))) }
   if (url.startsWith('/api/measurements')) {

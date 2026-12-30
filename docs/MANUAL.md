@@ -50,8 +50,25 @@ Keyboard:
 
 **−** and **+** at the top right change the size of the whole interface; click the percentage for 100 %.
 
-Closing the window keeps the sound running; click VSC Engine in the Dock to get it back. **⌘Q** quits
-VSC and gives the Mac its own output back. On Linux open VSC again to get the window back, and quit with **Ctrl+Q** or **Settings > About > Quit VSC**.
+### Without the window
+
+Close the window (**⌘W**) and VSC goes on in the background: the sound keeps running, and VSC is no longer in the Dock. Its icon stays in the menu bar.
+A click on it opens a small panel:
+
+- headphones, 2.0 / 2.1 or multichannel, the master with its level and **Mute**, **Mono**, **Dim**, and **EQ** and **Room** to switch the corrections off and on;
+- your scenes, and everything that plays, each app and browser tab with its level, volume, mute and play button. A click on the name of a browser folds its tabs away;
+- **Open VSC Engine** brings the window back, **Quit** ends VSC and gives the Mac its own output back, like **⌘Q** in the window.
+
+**Hold the Option key (⌥) while you click the icon** and the panel has more in it: the output with its channels, the microphone, sample rate and buffer with the time that one takes,
+your EQ presets, the upmix, ducking, **Restart audio**, the volumes as numbers that you can type over, and the apps that are silent right now. On Linux, click the icon with the middle
+button instead, or take **Volumes, devices and format** from its menu. While the panel is open, the key alone changes between the two (Alt on Linux).
+
+A click elsewhere or Esc closes the panel. While VSC is muted, the icon has a small cross. If you cannot see it, there may be no room left in the menu bar, or it is switched off in
+System Settings > Menu Bar. Opening VSC again from the Applications folder always brings the window back.
+
+On Linux the icon is where your desktop shows such icons, on Ubuntu at the top right. There, a click opens a short menu; **Volumes** is the panel. KDE opens the panel at once.
+A desktop without a place for icons, such as GNOME without the AppIndicator extension, puts the closed window to the minimised ones. Opening VSC again brings it back everywhere.
+Quit with **Ctrl+Q**, in the menu of the icon, or with **Settings > About > Quit VSC**.
 
 ## Plugins
 
@@ -354,17 +371,51 @@ Reflections are kept out of the calculation of the filters; they are not cancell
 one point in the room. Sweeps never exceed -6 dB and never go through mono, dim, mute or the howling protection. Measuring works
 only on the Mac itself. Stored measurements can also be used from paired devices.
 
+## MIDI
+
+Any fader of VSC can be moved with a fader or knob of a MIDI device: apps and browser tabs, everything in Routing, the channels of the microphone,
+the loudspeakers, centre and surround of the upmix, the crossover, and the bands of the EQ.
+
+1. Plug the device in and open **Settings > MIDI > Assign faders**. Every fader gets a frame, in all views.
+2. Click a fader, then move a control on the device. VSC shows which one it was.
+3. Click the next fader, or **Done**.
+
+- One control moves one fader. If you give it to another one, that one has it from then on. **Remove** and **Undo** are in the strip at the bottom, and Settings lists everything that is assigned.
+- **The fader waits for the control.** If the two are not at the same place, the fader stays until the control comes past it, so nothing gets loud all at once. A small mark
+  shows where the control is. Switch this off in Settings, and faders jump to the control.
+- Endless knobs work, too. They turn the fader from where it is, and never have to wait.
+- It works with the window closed, and after a restart. A device that is unplugged keeps its faders.
+- An app or tab that is not there now gets its volume from the control once it is back and the control moves.
+- VSC only listens: motor faders do not move by themselves, and buttons are not used.
+
 ## Control from other devices
 
-Switch on **Settings > Other devices** on the Mac, and open the link shown there on the phone or tablet. It is in the same network, and the link pairs it.
+Switch on **Settings > Other devices** on the Mac, and scan the code shown there with the phone or tablet: with its camera, which opens VSC in the browser, or with
+the app **VSC Remote** for Android. Or open one of the links on it. Both devices are in the same network, and the code or the link pairs it.
 
 - All devices and the window on the Mac show the same: EQ, Routing, volumes, loudspeakers, modes, presets and measurements. A change on one is on the others
   after a moment, also while you are still moving something. Two people can move different faders at the same time.
 - Which view is open, and how large it is, is up to each device.
+- On a phone the views are laid out for it. In the EQ you edit one band at a time; in Routing, tap an upper dot and then a lower one to connect or disconnect them.
 - **Undo** takes back the last change of the sound, Routing or the loudspeakers, also if it was made on another device.
 - If two devices move the same thing, the last one counts. In the EQ this goes for all points of the headphones or the loudspeaker together.
 - New devices are paired on the Mac, and measuring is done there, too. **Unpair all devices** ends every pairing.
 - The connection is not encrypted. Use it only in a network you trust.
+
+### VSC Remote for Android
+
+- **Mixer** has your scenes and every app and tab that plays, with its level. **Sound** switches headphones or loudspeakers, the corrections, your presets, the upmix and Mono.
+  **More** opens everything else: Equalizer, Loudspeakers, Measure, Routing, Microphone, saving scenes, and the settings of VSC, each on a page made for the phone.
+- **The master, Dim and Mute** are always at the bottom, within reach of the thumb.
+- **Swipe sideways anywhere on a tile to change its volume, up and down to scroll.** The volume moves from where it is and never jumps to your finger. It stops for a moment at 0 dB.
+- **Tap the name of an app** to fold away what is below its volume: the tabs of a browser, the track and its buttons, and **Master** and **Slave**. Another tap brings it back.
+- **Master** and **Slave** are below every app and tab, and mean the same as on the computer. Tap the lit one again to leave an app or tab out. At the top, **Ducking** switches it on and off, and **−** and **+** set by how much; hold them to go faster. While ducking is off, the choice is grey.
+- **Hold the phone sideways** for two columns.
+- **The volume keys** of the phone move the master, as long as the app is on the screen, in steps of 1 dB and up to 0 dB. Louder than that only with a finger.
+- **Mute computer** is a tile for the quick settings of Android: pull them down, tap the pencil and drag it to the others. It works without opening the app.
+- **Several computers:** the button at the top right adds, changes and removes them. Removing one only forgets it on this phone; **Unpair all devices** on the computer ends the access.
+- If the computer has got another address in your network, the app looks for it by its name. If that is not enough, tap **Search this network**.
+- On Linux some app icons are drawings that Android cannot show. The first letter is there instead.
 
 ## On Linux
 

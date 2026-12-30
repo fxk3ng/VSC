@@ -371,11 +371,13 @@ bool ControlServer::start()
     applyPlan (engine.getCurrentOutputUid());   // silent until now
 
     if (! saver.joinable()) saver = std::thread ([this] { saveLoop(); });
+    startMidi();
     return buildAndListen();
 }
 
-void ControlServer::retryIfNotListening()
+void ControlServer::everySecond()
 {
+    restMidi();
     if (! listening && juce::Time::getMillisecondCounter() - lastListenAttempt > 3000)
     {
         stopListening();
@@ -470,6 +472,7 @@ bool ControlServer::buildAndListen()
     addSpeakerRoutes();
     addSourceRoutes();
     addMeasureRoutes();
+    addMidiRoutes();
     addSyncRoutes();
 
     if (! server->bind_to_port (bindAddress(), port))
@@ -526,6 +529,7 @@ void ControlServer::stopListening()
 void ControlServer::stop()
 {
     stopListening();
+    midiDevices.stop();
     { std::lock_guard<std::mutex> lk (saveMtx); saveQuit = true; }
     saveCv.notify_all();
     if (saver.joinable()) saver.join();
@@ -544,6 +548,8 @@ void ControlServer::addSettingsRoutes()
         o->setProperty ("port", port);
         o->setProperty ("version", VSC_VERSION);
         o->setProperty ("platform", platform::key);
+        const auto name = juce::SystemStats::getComputerName().upToFirstOccurrenceOf (".local", false, true);
+        o->setProperty ("name", name);                                              // so that a remote can tell its computers apart
         const auto ip = lanIPv4();
         o->setProperty ("ip", ip);
 
@@ -556,7 +562,6 @@ void ControlServer::addSettingsRoutes()
         {
             const juce::String tail = ":" + juce::String (port) + "/?pair=" + juce::String (pairingToken);
             if (ip.isNotEmpty()) urls.add ("http://" + ip + tail);
-            const auto name = juce::SystemStats::getComputerName().upToFirstOccurrenceOf (".local", false, true);
             if (name.isNotEmpty()) urls.add ("http://" + name.toLowerCase() + ".local" + tail);
         }
         o->setProperty ("urls", urls);
@@ -590,14 +595,16 @@ void ControlServer::addSettingsRoutes()
         replyOk (res, loopback != systemaudio::noDevice && systemaudio::setDefaultOutput (loopback));
     });
 
-    // {do: "show" | "quit"}: a second start brings the window of the first one to the front, and the
-    // desktops on Linux have no menu to quit an app.
+    // {do: "show" | "hide" | "quit" | "openMenu" | "openMore" | "closeMenu" | "sizeMenu", height, more}. The panel in the menu
+    // bar (webui/src/Menu.tsx) says how high it is and opens the window; on Linux also a second start
+    // brings the window of the first one to the front, and the desktops there have no menu to quit an app.
     server->Post ("/api/window", [this] (const httplib::Request& req, httplib::Response& res)
     {
-        const auto what = parseBody (req).getProperty ("do", {}).toString();
+        const auto body = parseBody (req);
+        const auto what = body.getProperty ("do", {}).toString();
         if (! httpguard::isLoopbackAddress (req.remote_addr)) return refuse (res, 403, juce::String ("Do this on the ") + platform::computer + " itself.");
-        if ((what != "show" && what != "quit") || ! onWindow) return refuse (res, 400, "Unknown command.");
-        onWindow (what == "show");
+        if (! juce::StringArray ("show", "hide", "quit", "openMenu", "openMore", "closeMenu", "sizeMenu").contains (what) || ! onWindow) return refuse (res, 400, "Unknown command.");
+        onWindow (what, (int) body.getProperty ("height", 0), (bool) body.getProperty ("more", false));
         replyOk (res);
     });
 

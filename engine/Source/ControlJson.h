@@ -37,3 +37,4 @@ juce::var inputsToVar (AudioEngine&);
 
 inline constexpr auto& roleNames = formats::names;                          // the first of them, up to Upmix::numRoles, are those of loudspeakers
 int roleFrom (const juce::var&);                                            // of a loudspeaker. -1: none of them
+inline constexpr float kSpeakerOffDb = -60.0f;                                // a level of a loudspeaker from here on down is silence

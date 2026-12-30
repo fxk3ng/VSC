@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds everything for a release into release/: installer, source code, browser
-# extensions and checksums. Needs Xcode, CMake and Node, but no Developer ID.
+# extensions, the Android app and checksums. Needs Xcode, CMake and Node, but no Developer ID.
+# The app is left out if there is no Android SDK. Who signs it: android/app/build.gradle.kts.
 #
 # With a Developer ID later, set these two and the result is signed:
 #   VSC_SIGN_APP="Developer ID Application: ..."
@@ -64,4 +65,12 @@ echo "== source code and browser extensions"
 git diff --quiet HEAD || echo "warning: there are uncommitted changes; the source archive holds the last commit"
 git archive --format=tar.gz --prefix="VSC-$VERSION/" -o "$OUT/VSC-$VERSION-source.tar.gz" HEAD
 for b in chrome firefox; do rm -f "$OUT/VSC-tab-control-$b-$VERSION.zip"; ( cd "$b-extension" && zip -qrX "$OUT/VSC-tab-control-$b-$VERSION.zip" . -x '.*' README.md ); done
-( cd "$OUT" && shasum -a 256 VSC-*"$VERSION"*.{pkg,zip} VSC-"$VERSION"-source.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt )
+SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"; APK=""
+if [ -d "$SDK" ]; then
+  echo "== Android app"
+  APK="VSC-Remote-$VERSION.apk"
+  ( cd android && ANDROID_HOME="$SDK" ./gradlew ${GRADLE:-} -q :app:lintRelease :app:testDebugUnitTest :app:assembleRelease )
+  cp android/app/build/outputs/apk/release/app-release.apk "$OUT/$APK"
+  "$(ls -d "$SDK"/build-tools/* | tail -1)/apksigner" verify --print-certs "$OUT/$APK" | sed -n 's/^Signer #1 certificate DN: /signed by /p'
+fi
+( cd "$OUT" && shasum -a 256 VSC-*"$VERSION"*.{pkg,zip} VSC-"$VERSION"-source.tar.gz $APK > SHA256SUMS.txt && cat SHA256SUMS.txt )

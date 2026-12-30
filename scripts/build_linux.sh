@@ -4,7 +4,7 @@
 # of the one that it was built with, or a later one. Releases are built in Debian 12.
 #
 #   Debian, Ubuntu: apt install g++ cmake ninja-build pkg-config git libpipewire-0.3-dev \
-#     libwebkit2gtk-4.1-dev libgtk-3-dev libfreetype-dev libfontconfig1-dev libx11-dev \
+#     libasound2-dev libwebkit2gtk-4.1-dev libgtk-3-dev libfreetype-dev libfontconfig1-dev libx11-dev \
 #     libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev rpm file patch
 #
 # The web UI is built before that, on any system: cd webui && npm ci && npm run build

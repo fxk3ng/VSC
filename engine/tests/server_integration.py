@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the real app without audio and attacks its control server.
 
-usage: server_integration.py <VSC Engine binary> <quit_app binary> [<VSC Test Effect.vst3>]
+usage: server_integration.py <VSC Engine binary> <quit_app binary> [<VSC Test Effect.vst3> [<vsc_midi_device binary> [<windows binary>]]]
 
 No audio device, tap or system setting is touched, and the app gets a settings
 folder of its own (CFFIXED_USER_HOME, on Linux HOME), so the user's settings are never read or
@@ -11,6 +11,8 @@ import array, glob, http.client, json, math, os, re, shutil, socket, stat, subpr
 
 APP, QUIT = sys.argv[1], sys.argv[2]
 EFFECT = sys.argv[3] if len(sys.argv) > 3 else None
+MIDI = sys.argv[4] if len(sys.argv) > 4 else None
+WINDOWS = sys.argv[5] if len(sys.argv) > 5 else None
 MAC = sys.platform == 'darwin'
 SETTINGS = '/Library/Application Support/VSC' if MAC else '/.config/VSC'
 ROOT = tempfile.mkdtemp(prefix='vsc-test-')
@@ -211,6 +213,7 @@ def test_pairing():
     e = Engine('pairing')
     s = json.loads(e.rq('GET', '/api/settings')[1])
     check(s['remote'] is False and s['urls'] == [], 'LAN access is off by default', s)
+    check(s['name'] and not s['name'].endswith('.local'), 'the computer has a name for its remotes')
     e.rq('POST', '/api/settings/remote', {'remote': True})
     s, ok = {'urls': []}, 0
     for _ in range(50):                                 # the server moves to the new address meanwhile
@@ -503,7 +506,12 @@ def test_source_formats():
     e.rq('POST', '/api/speakers', {'layout': '9+6'}); d = get(); check(len(d['to']) == 16, '9.1.6 has all 16 channels', d['to'])
     # With it: what is missing is made, the rest is left alone.
     e.rq('POST', '/api/speakers', {'layout': '5+4', 'upmix': True}); s, d = post({'format': '5.1'}); check(d['made'] == ['Tl', 'Tr', 'Tbl', 'Tbr'] and d['mix'][4][4] == 0, 'from 5.1 to 5.1.4: the upmix makes the top', d['made'])
-    only(); time.sleep(1); m = get('/api/meters')['signals']; check(all(x > .002 for x in m[:10]) and max(m[10:]) == 0, 'every loudspeaker has something to play', m)
+    only()
+    # Those of 9.1.6 before it fall silent. Their meters fall with the audio, so on a busy computer it takes longer.
+    for _ in range(40):
+        time.sleep(.25); m = get('/api/meters')['signals']
+        if all(x > .002 for x in m[:10]) and max(m[10:]) == 0: break
+    check(all(x > .002 for x in m[:10]) and max(m[10:]) == 0, 'every loudspeaker has something to play', m)
     s, d = post({'format': '2.0'}); check(d['made'] == ['C', 'Ls', 'Rs', 'Tl', 'Tr', 'Tbl', 'Tbr'], 'from stereo: all but left and right', d['made'])
     s, d = post({'format': '5.1.4'}); check(d['made'] == [] and get('/api/speakers')['upmix'] is True, 'from 5.1.4 there is nothing to make', d)
     s = post({'even': False}, '/api/speakers')[1]; check(s['even'] is False and get()['even'] is False, 'the same switch in Loudspeakers', s['even']); post({'even': True})
@@ -923,7 +931,12 @@ def test_multichannel():
         s, d = post({'layout': layout, 'sub': sub}); ok = lambda m: len(m) == 12 and all((x > -70) == bool(o['plays']) for x, o in zip(m, d['outs'])); m = meters(ok)
         check(s == 200 and len(d['bus']) == n and ok(m), f"{layout}{'.1' if sub else '.0'} plays on its loudspeakers and no others", (d['bus'], m))
     # As loud as stereo: what it adds is shown, and heard on all of them.
-    s, d = post({'layout': '5', 'sub': False}); a = meters(); check(d['even'] is False and 'evenDb' not in d, 'off by itself', d)
+    s, d = post({'layout': '5', 'sub': False})
+    b, a = None, meters(lambda m: min(m[:5]) > -60)
+    for _ in range(20):                                                       # the surround comes in slowly: until it stays as it is
+        time.sleep(.3); b, a = a, meters()
+        if min(a[:5]) > -60 and all(abs(x - y) <= 1 for x, y in zip(a[:5], b)): break
+    check(d['even'] is False and 'evenDb' not in d, 'off by itself', d)
     s, d = post({'even': True}); time.sleep(.5); up = get()['evenDb']; ok = lambda m: all(1 <= y - x <= 7 for x, y in zip(a[:5], m)); m = meters(ok); check(s == 200 and d['even'] and 2.5 <= up <= 5 and ok(m), 'as loud as stereo', (up, a, m))
     post({'solo': 'C'}); time.sleep(.3); check(abs(get()['evenDb'] - up) <= .3, 'one alone is as loud as with the others', (up, get()['evenDb'])); post({'solo': None})
     post({'upmix': False}); check('evenDb' not in get() and get()['even'], 'nothing to add without the upmix'); post({'upmix': True, 'even': False, 'sub': True})
@@ -1087,11 +1100,185 @@ def test_plugins():
     check(e.quit() and time.time() - t < 3, 'and quits while a plugin hangs in the search', time.time() - t)
 
 
-TESTS = [test_requests, test_answers_are_objects, test_measuring, test_measurements_are_files, test_changes, test_pairing, test_storage, test_microphone_is_not_heard, test_headphones_and_loudspeakers, test_output_channels, test_multichannel, test_source_formats, test_room_stage, test_presets_and_switches, test_plugins, test_ducking_roles, test_tab_levels, test_browser_plugin, test_quit_during_switch, test_quit_after_server_restart, test_many_connections, test_port_taken]
+def test_midi():
+    """Faders moved by a MIDI device. The device is a file: every line is an event."""
+    lst, dev = ROOT + '/outputs-midi', ROOT + '/midi-device'
+    with open(lst, 'w') as f: f.write('\n'.join(['mac', 'big|12']))
+    open(dev, 'w').close()
+    e = Engine('midi', {'presets/Warm.json': json.dumps({'eq': {'global': [{**BAND, 'gainDb': -2}, {**BAND, 'type': 4, 'frequency': 30}], 'channels': []}})}, outputs=lst, env={'VSC_TEST_MIDI': dev})
+    def get(path='midi'): return json.loads(e.rq('GET', '/api/' + path)[1])
+    def post(b, path='midi'): s, d, _ = e.rq('POST', '/api/' + path, b); return s, json.loads(d)
+    def say(*lines):
+        with open(dev, 'a') as f: f.write(''.join(x + '\n' for x in lines))
+    def until(ok, t=6):
+        end = time.time() + t
+        while not ok() and time.time() < end: time.sleep(.02)
+        return ok()
+    def move(status, number, *values, of='k1'):                              # like a hand: one after the other
+        for v in values: say(f'> {of} {status:02x} {number:02x} {v:02x}'); time.sleep(.012)
+    def link(t): return next((l for l in get()['links'] if l['target'] == t), None)
+    def assign(target, status, number, values, label='x'):
+        post({'learn': target, 'label': label}); move(status, number, *values)
+        return until(lambda: link(target) and not get()['learn'])
+    def near(a, b, by=.002): return abs(a - b) <= by
+    def gain(p): return 0 if p <= .001 else 10 ** ((6 * (p - .75) / .25 if p >= .75 else -70 * (.75 - p) / .75) / 20)
+    def master(): return get('routing')['master']
+
+    check(get() == {'devices': [], 'links': [], 'pickup': True, 'learn': '', 'hint': '', 'moved': ''}, 'without a link, no MIDI device is open', get())
+    say('+ k1|Desk', '+ k2|Desk 2'); time.sleep(.2); check(get()['devices'] == [], 'also if there are some')
+    post({'open': True}); check(until(lambda: get()['devices'] == ['Desk', 'Desk 2']), 'they open as soon as somebody wants to assign', get())
+    check(post({'learn': 'out:sideways'})[0] == 400 and post({'learn': 'eq:out:-1'})[0] == 400 and post({'learn': 'speaker:X'})[0] == 400 and e.rq('POST', '/api/midi', {'learn': 'out:master'}, {'Origin': 'https://evil.example'})[0] == 403, 'only a fader that there is, and not from a website')
+
+    # Found by moving it, and nothing jumps meanwhile.
+    check(assign('out:master', 0xb0, 7, range(10, 40, 2), 'Master'), 'the control that is moved is found', get())
+    l = link('out:master'); check((l['control'], l['device'], l['label'], l['connected']) == ('CC 7', 'Desk', 'Master', True) and master() == 1, 'and the fader stays where it is', (l, master()))
+    check(near(l['at'], .15, .2), 'where the control stands meanwhile is told', l)
+    move(0xb0, 7, 50, 70, 90); check(master() == 1, 'still, until it is there', master())
+    move(0xb0, 7, 100, 80); check(until(lambda: near(master(), gain(80 / 127))) and 'at' not in link('out:master'), 'then it follows', (master(), gain(80 / 127)))
+    move(0xb0, 7, 95); check(until(lambda: master() == 1), '0 dB is one of the places', master())
+    move(0xb0, 7, 0); check(until(lambda: master() == 0), 'the end is silence', master())
+    move(0xb0, 7, 127); check(until(lambda: near(master(), 10 ** .3)), 'and the other +6 dB', master())
+    post({'master': .5}, 'routing'); move(0xb0, 7, 126, 125); time.sleep(.1); check(near(master(), .5, 1e-6) and link('out:master')['at'] > .9, 'a fader that was moved on the screen waits again', master())
+    move(0xb1, 7, 10); move(0xb0, 8, 10); move(0xb0, 7, 10, of='k2'); time.sleep(.1); check(near(master(), .5, 1e-6), 'another channel, number or device is not meant', master())
+
+    # All kinds of faders.
+    out0 = lambda: get('routing')['outputs'][0]['gain']
+    check(assign('out:out:0', 0xe2, 0, range(30, 60, 3)) and link('out:out:0')['control'] == 'Pitch bend 3', 'a motor fader', get())
+    move(0xe2, 0, 110, 60); check(until(lambda: near(out0(), gain(60 * 128 / 16383))), 'moves an output', out0())
+    check(assign('mic:in:1', 0xb0, 16, [1] * 8) and link('mic:in:1')['turns'] == 'signs', 'an endless knob', get())
+    mic = lambda: get('routing/in')['inputs'][1]['gain']
+    time.sleep(.1); e.rq('POST', '/api/routing/in', {'inputs': [None, {'gain': 1, 'phase': False}]}); was = mic(); move(0xb0, 16, *[127] * 5); check(was == 1 and until(lambda: near(mic(), gain(.70), .003)), 'moves a microphone channel from where it is', (was, mic(), gain(.70)))
+    post({'name': 'Warm'}, 'presets/load'); band = lambda i=0: get('eq')['global'][i]['gainDb']
+    check(assign('eq:out:-1:0', 0xb0, 20, range(0, 30, 2)), 'a band of the EQ')
+    move(0xb0, 20, 40, 64); check(until(lambda: band() == 0) and get('eq')['preset'] == 'Warm \u00b7 changed' and band(1) == 6, 'has 0 dB in the middle, and the name says that it was changed', (get('eq')['global'], get('eq')['preset']))
+    move(0xb0, 20, 127); check(until(lambda: band() == 24), 'up to 24 dB', band())
+    check(assign('eq:out:-1:1', 0xb0, 21, range(0, 60, 3)), 'one without a gain'); move(0xb0, 21, 127, 0); time.sleep(.1); check(get('eq')['global'][1]['gainDb'] == 6 and 'at' not in link('eq:out:-1:1'), 'is left alone', get('eq')['global'])
+    e.rq('POST', '/api/eq/in', {'global': [], 'channels': [[], [BAND]]}); check(assign('eq:in:1:0', 0xb0, 22, range(0, 30, 2)), 'one of the microphone')
+    move(0xb0, 22, 100, 32); check(until(lambda: near(get('eq/in')['channels'][1][0]['gainDb'], 32 / 127 * 48 - 24, .06)), 'on one channel', get('eq/in')['channels'])
+
+    # Of the loudspeakers. Only while they are there.
+    check(assign('speaker:C', 0xb0, 30, range(0, 30, 2)) and assign('setup:centre', 0xb0, 31, range(0, 30, 2)) and assign('setup:surround', 0xb0, 70, range(0, 30, 2)) and assign('setup:crossover', 0xb0, 71, range(100, 127, 2)), 'those of the loudspeakers')
+    level = lambda: next(s['level'] for s in get('speakers')['speakers'] if s['role'] == 'C')
+    move(0xb0, 30, 127, 60); time.sleep(.1); check(level() == 0, 'headphones have none', level())
+    e.rq('POST', '/api/output-device', {'uid': 'big'}); e.rq('POST', '/api/listening', {'mode': 'multichannel'})
+    move(0xb0, 30, 127, 60, 61); check(until(lambda: near(level(), 20 * math.log10(gain(61 / 127)), .06)), 'the level of the centre', level())
+    move(0xb0, 30, 0); check(until(lambda: level() == -60), 'down to nothing', level())
+    move(0xb0, 31, 127, 60); check(until(lambda: near(get('speakers')['centre'], .47)), 'how much goes to the centre', get('speakers')['centre'])
+    move(0xb0, 70, 80, 64); check(until(lambda: get('speakers')['surround'] == 1), 'surround, with 100 % in the middle', get('speakers')['surround'])
+    move(0xb0, 71, 20, 0); check(until(lambda: get('speakers')['crossover'] == 40), 'the crossover', get('speakers')['crossover'])
+
+    # A browser tab: a command for the plugin. All of that website, also when it was opened again.
+    ext, tab = {'X-VSC-Extension': '1'}, {'title': 'Song', 'url': 'https://user@Music.example:8080/a?b=c://d', 'audible': True, 'muted': False, 'playing': True, 'volume': .5}
+    sync = lambda **k: json.loads(e.rq('POST', '/api/browser/sync', {'browser': 'chrome', 'protocol': 3, 'rev': '1', **k}, ext)[1])
+    sync(tabs=[{**tab, 'id': 4}, {**tab, 'id': 5}, {**tab, 'id': 6, 'url': 'https://other.example/'}])
+    check(assign('tab:chrome:music.example', 0xb0, 40, range(0, 60, 2)), 'one for a website'); move(0xb0, 40, 100, 60, 61)
+    time.sleep(.1); c = sync()['commands']; check([(x['tabId'], x['cmd']) for x in c] == [(4, 'volume'), (5, 'volume')] and near(c[0]['value'], gain(61 / 127)), 'moves its tabs, with the last value only', c)
+    sync(tabs=[{**tab, 'id': 4}, {**tab, 'id': 5}]); move(0xb0, 40, 62); time.sleep(.1); check(near((sync()['commands'] or [{'value': 0}])[0]['value'], gain(62 / 127)), 'also while the browser still tells the old volume')
+    move(0xb0, 40, 127); time.sleep(.1); check(sync()['commands'][0]['value'] == 1, 'never above 0 dB')
+    check(assign('app:com.nobody', 0xb0, 41, range(0, 60, 2), 'Nobody') and 'at' not in link('app:com.nobody'), 'an app that does not run keeps its fader')
+
+    # One control, one fader.
+    n = len(get()['links']); check(assign('out:in:3', 0xb0, 7, range(10, 40, 2)) and link('out:master') is None and len(get()['links']) == n, 'a control that is assigned again leaves its old fader', get()['links'])
+    before = get()['links']; check(assign('out:in:3', 0xb0, 8, range(10, 40, 2)) and link('out:in:3')['control'] == 'CC 8', 'and a fader its old control')
+    check(post({'links': before})[0] == 200 and link('out:in:3')['control'] == 'CC 7', 'all of it can be taken back')
+    post({'remove': 'app:com.nobody'}); check(link('app:com.nobody') is None, 'or away')
+    post({'learn': 'out:in:4'}); [move(0x90, 60, 100), move(0x80, 60, 0)]; check(until(lambda: get()['hint'] == 'button'), 'a button is none', get()['hint']); post({'learn': ''}); check(get()['learn'] == '' and get()['hint'] == '', 'and nothing waits any more')
+    check(post({'links': [{'target': 'nonsense'}, {'target': 'out:master', 'kind': 'cc14', 'channel': 1, 'number': 40}, {'target': 'out:master', 'kind': 'cc', 'channel': 99, 'number': 1}, 7, None]})[0] == 200 and get()['links'] == [], 'nonsense is left out', get()['links'])
+    post({'links': before})
+
+    # Other pages hear of it, and of what moved.
+    marks = lambda: get('changes'); post({'links': [x for x in before if x['target'] != 'out:in:3'], 'pickup': False}); time.sleep(1.1); a = marks()
+    move(0xe2, 0, 20); check(until(lambda: near(out0(), gain(20 * 128 / 16383))), 'without picking up it goes there at once', out0())
+    b = marks(); check(a['routing'] != b['routing'] and a['midi'] != b['midi'] and a['sound'] == b['sound'], 'the other pages are told', [k for k in a if a[k] != b[k]])
+
+    # Unplugged, plugged in again, and after a restart. The numbers of devices can change, as on Linux.
+    say('- k1'); check(until(lambda: link('out:out:0')['connected'] is False) and get()['devices'] == ['Desk 2'], 'unplugged', get())
+    say('+ k9|Desk'); check(until(lambda: link('out:out:0')['connected'] is True), 'plugged in elsewhere, found by its name', get()); move(0xe2, 0, 50, of='k9'); check(until(lambda: near(out0(), gain(50 * 128 / 16383))), 'and it works', out0())
+    keep = [(x['target'], x['control']) for x in get()['links']]; e.quit(); e.launch()
+    check(until(lambda: link('out:out:0') and link('out:out:0')['connected']) and [(x['target'], x['control']) for x in get()['links']] == keep and get()['pickup'] is False, 'after a restart all is there, without a page open', get())
+    move(0xe2, 0, 60, of='k9'); check(until(lambda: near(out0(), gain(60 * 128 / 16383))), 'and works', out0())
+
+    # How long it takes: the first movement after a rest.
+    late = []
+    for i in range(20):
+        time.sleep(.05); v = 40 + i % 2 * 40; t = time.time(); say(f'> k9 e2 00 {v:02x}')
+        while not near(out0(), gain(v * 128 / 16383)) and time.time() - t < 1: pass
+        late.append((time.time() - t) * 1000)
+    late.sort(); check(late[10] < 25, 'a movement arrives within 25 ms, with up to 5 ms for reading the file', [round(x) for x in late])
+    post({'links': []}); check(until(lambda: get()['devices'] == [], 8), 'without links the devices are closed again', get())
+    for _ in range(50): say(*[f'> k9 e2 00 {x:02x}' for x in range(127)])
+    check(e.quit(), 'and quits')
 
 
-TESTS = [t for t in TESTS if os.environ.get('VSC_TEST_ONLY', '') in t.__name__]             # to look into one of them
-TURNS = threading.Semaphore(int(os.environ.get('VSC_TEST_JOBS', len(TESTS))))     # fewer at once, if CoreAudio is slow on this Mac
+def test_midi_of_the_system():
+    """The same through the system, with a device that this test makes. Others that are plugged in are left alone."""
+    if not MIDI: return print('skip  MIDI devices of the system')
+    if not MAC and not os.path.exists('/dev/snd/seq'): return print('skip  MIDI devices of the system: this one has none')
+    name = f'VSC Test Fader {os.getpid()}'
+    class Device:
+        def __init__(self): self.p = subprocess.Popen([MIDI, name], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True); self.ready = self.p.stdout.readline().strip() == 'ready'
+        def say(self, *lines):
+            for x in lines: self.p.stdin.write(x + '\n'); self.p.stdin.flush(); time.sleep(.004)
+        def unplug(self): self.p.stdin.close(); self.p.wait(5)
+    e = Engine('midi-system', env={'VSC_TEST_MIDI': 'real'})
+    def get(path='midi'): return json.loads(e.rq('GET', '/api/' + path)[1])
+    def until(ok, t=8):
+        end = time.time() + t
+        while not ok() and time.time() < end: time.sleep(.02)
+        return ok()
+    def master(): return get('routing')['master']
+    there = lambda: any(name in d for d in get()['devices'])
+    d = Device(); check(d.ready, 'a device can be made'); time.sleep(.3); check(get()['devices'] == [], 'VSC opens none as long as nobody asks', get()['devices'])
+    e.rq('POST', '/api/midi', {'learn': 'out:master', 'label': 'Master'}); check(until(there), 'then it is there', get()['devices'])
+    d.say(*[f'b0 07 {x:02x}' for x in range(60, 100)]); check(until(lambda: any(x['target'] == 'out:master' and name in x['device'] for x in get()['links'])), 'found by moving it', get())
+    d.say('b0 07 50'); check(until(lambda: .2 < master() < .35), 'and it moves the fader', master())
+    late = []
+    for i in range(20):
+        time.sleep(.05); was = master(); t = time.time(); d.say(f'b0 07 {40 + i % 2 * 40:02x}')
+        while master() == was and time.time() - t < 1: pass
+        late.append((time.time() - t) * 1000)
+    late.sort(); print(f'note  a movement arrives after {late[10]:.1f} ms, at most {late[-1]:.1f} ms, with 4 ms of the test and the question for it'); check(late[10] < 20, 'soon', late)
+    d.unplug(); check(until(lambda: not there()) and get()['links'][0]['connected'] is False, 'unplugged', get())
+    d = Device(); check(until(lambda: get()['links'][0]['connected']), 'plugged in again', get()); d.say('b0 07 5f', 'b0 07 5f'); d.say(*[f'b0 07 {x:02x}' for x in range(20, 110, 5)], 'b0 07 5f')
+    check(until(lambda: master() == 1), 'and it goes on', master())
+    e.quit(); e.launch(); check(until(there), 'after a restart it is open without a page', get()); d.say('b0 07 64', 'b0 07 5f', 'b0 07 7f'); check(until(lambda: master() > 1.9), 'and works', master())
+    check(e.quit(), 'and quits'); d.unplug()
+
+
+# The window can be closed, and VSC goes on behind the icon in the menu bar.
+def test_window_and_menu():
+    if not WINDOWS: return print('note  no test of the window without its helper')
+    e = Engine('window'); do = lambda what, **more: e.rq('POST', '/api/window', {'do': what, **more})[0]
+    def shown(): return subprocess.run([WINDOWS, str(e.p.pid)], capture_output=True, text=True).stdout.split('\n')[:-1]
+    def until(ok, t=8):
+        end = time.time() + t
+        while not ok(shown()) and time.time() < end: time.sleep(.05)
+        return ok(shown())
+    normal = lambda w: [x for x in w[1:] if x.startswith('0 ')]
+    panel = lambda w: [x.split()[1].split('+') for x in w[1:] if not x.startswith('0 ')]
+    check(until(lambda w: w[0].startswith('dock') and len(normal(w)) == 1), 'VSC starts with a window', shown())
+    check(do('hide') == 200 and until(lambda w: w == ['background']), 'closed: no window, and not in the Dock', shown())
+    check(e.rq('GET', '/api/monitor')[0] == 200, 'but it goes on')
+    do('openMenu'); check(until(lambda w: len(panel(w)) == 1 and not normal(w)) and shown()[0] == 'background', 'the panel opens without the window, and the app in front stays there', shown())
+    time.sleep(1.2); at = panel(shown())[0]                    # its page has said by now how high it is
+    do('sizeMenu', height=333); check(until(lambda w: panel(w)[0] == ['380x333', *at[1:]]), 'it gets as high as its page, at the same place', (at, shown()))
+    do('sizeMenu', height=10 ** 6); check(until(lambda w: 333 < int(panel(w)[0][0][4:]) < 4000), 'but not higher than the screen', shown())
+    do('closeMenu'); check(until(lambda w: w == ['background']), 'and closes', shown())
+    do('openMore'); check(until(lambda w: len(panel(w)) == 1), 'it opens with more in it, as with the Option key'); time.sleep(1.2); tall = int(panel(shown())[0][0][4:])
+    do('closeMenu'); until(lambda w: not panel(w)); do('openMenu'); until(panel); time.sleep(1); check(int(panel(shown())[0][0][4:]) + 150 < tall, 'and that is higher', (tall, shown()))
+    do('show'); check(until(lambda w: w[0].startswith('dock') and len(normal(w)) == 1 and not panel(w)), 'the window comes back in its place', shown())
+    check(do('dance') == 400 and do('') == 400, 'nothing else is done')
+    check(e.rq('POST', '/api/window', {'do': 'hide'}, {'Origin': 'https://evil.example'})[0] == 403, 'nor for a website')
+    do('hide'); until(lambda w: w == ['background']); check(e.quit(), 'it can be quit without a window')
+
+
+TESTS = [test_requests, test_answers_are_objects, test_measuring, test_measurements_are_files, test_changes, test_pairing, test_storage, test_microphone_is_not_heard, test_headphones_and_loudspeakers, test_output_channels, test_multichannel, test_source_formats, test_room_stage, test_presets_and_switches, test_plugins, test_ducking_roles, test_tab_levels, test_midi, test_midi_of_the_system, test_browser_plugin, test_quit_during_switch, test_quit_after_server_restart, test_many_connections, test_port_taken]
+ALONE = [test_window_and_menu]                             # the panel closes when another window opens
+
+
+
+TESTS, ALONE = ([t for t in l if os.environ.get('VSC_TEST_ONLY', '') in t.__name__] for l in (TESTS, ALONE))             # to look into one of them
+TURNS = threading.Semaphore(int(os.environ.get('VSC_TEST_JOBS', len(TESTS) or 1)))     # fewer at once, if CoreAudio is slow on this Mac
 
 
 def run(t):
@@ -1102,6 +1289,7 @@ def run(t):
 
 ts = [threading.Thread(target=run, args=(t,)) for t in TESTS]          # independent engines, own ports
 [t.start() for t in ts]; [t.join() for t in ts]
+for t in ALONE: run(t)
 for p in STARTED:
     if p.poll() is None: p.kill()                         # left over from a failed test
 shutil.rmtree(ROOT, ignore_errors=True)

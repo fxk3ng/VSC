@@ -59,6 +59,14 @@ namespace platform
        #endif
     }
 
+    // A page rests while it cannot be seen: it asks for nothing then. WebKitGTK inside of a window of
+    // ours does not notice, so it is told. For evaluateJavascript().
+    inline juce::String saySeen (bool seen)
+    {
+        return juce::String ("Object.defineProperty(document,'hidden',{configurable:true,get:()=>") + (seen ? "false" : "true")
+               + "});document.dispatchEvent(new Event('visibilitychange'))";
+    }
+
     // ~/Library/Application Support/VSC, or ~/.config/VSC.
     inline juce::File settingsFolder()
     {

@@ -40,7 +40,7 @@ int ControlServer::outputPairFor (const juce::String& uid)
 static const char* const layoutNames[] = { "3", "4", "5", "7", "5+2", "2", "5+4", "7+2", "7+4", "9+4", "9+6" };
 static_assert (std::size (layoutNames) == Upmix::numLayouts);
 
-static constexpr float kOffDb = -60.0f, kMostDb = 6.0f;      // levels of a signal, as far as the faders go
+static constexpr float kOffDb = kSpeakerOffDb, kMostDb = 6.0f;      // levels of a signal, as far as the faders go
 static constexpr float kFarthest = 2700.0f;                  // cm. A loudspeaker with a processor inside can seem that far away
 static constexpr int   kSubIndex = BassManager::kSub;        // of the signals
 

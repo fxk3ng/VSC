@@ -10,6 +10,7 @@ set(VSC_LINUX "${CMAKE_CURRENT_SOURCE_DIR}/../packaging/linux")
 add_custom_target(VSCEngineFinalize ALL VERBATIM
     COMMAND ${CMAKE_COMMAND} -E rm -rf "${VSC_RUN}/webui" "${VSC_RUN}/extensions"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${VSC_WEBUI_DIST}" "${VSC_RUN}/webui"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${VSC_LINUX}/tray" "${VSC_RUN}/tray"
     COMMAND sh -c
     "SRC='${CMAKE_CURRENT_SOURCE_DIR}/..'; DST='${VSC_RUN}/extensions'; \
      for b in chrome firefox; do mkdir -p \"$DST/$b\"; cp \"$SRC/$b-extension/\"*.js* \"$DST/$b/\"; done; \
@@ -20,7 +21,7 @@ add_custom_target(VSCEngineFinalize ALL VERBATIM
 add_dependencies(VSCEngineFinalize VSCEngine vsc-output-guard vsc-plugin-check)
 
 install(TARGETS VSCEngine vsc-output-guard vsc-plugin-check RUNTIME DESTINATION lib/vsc COMPONENT vsc)
-install(DIRECTORY "${VSC_RUN}/webui" "${VSC_RUN}/extensions" DESTINATION lib/vsc COMPONENT vsc)
+install(DIRECTORY "${VSC_RUN}/webui" "${VSC_RUN}/extensions" "${VSC_LINUX}/tray" DESTINATION lib/vsc COMPONENT vsc)
 install(FILES "${VSC_LINUX}/icons/256.png" DESTINATION lib/vsc COMPONENT vsc RENAME vsc.png)
 install(PROGRAMS "${VSC_LINUX}/vsc" DESTINATION bin COMPONENT vsc)
 install(FILES "${VSC_LINUX}/vsc.desktop" DESTINATION share/applications COMPONENT vsc)
@@ -29,7 +30,7 @@ foreach(size 512 256 128 64 48)
 endforeach()
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../webui/public/licenses.txt" DESTINATION share/doc/vsc COMPONENT vsc RENAME copyright)
 
-# ---- cpack: vsc_1.4.0_amd64.deb, vsc-1.4.0.x86_64.rpm, vsc-1.4.0-linux-x86_64.tar.gz ----
+# ---- cpack: vsc_1.5.0_amd64.deb, vsc-1.5.0.x86_64.rpm, vsc-1.5.0-linux-x86_64.tar.gz ----
 set(CPACK_PACKAGE_NAME vsc)
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
 set(CPACK_PACKAGE_VENDOR "VSC")

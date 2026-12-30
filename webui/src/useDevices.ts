@@ -12,9 +12,23 @@ export type Device = { name: string; uid: string; channels: number; isAggregate:
 export type Monitor = { mono: boolean; dim: boolean; mute: boolean }
 export type Feedback = { enabled: boolean; active: boolean; frequency: number; reductionDb: number }
 export type Audio = { sampleRate: number; bufferSize: number; sampleRates: number[]; bufferSizes: number[] }
-export type Remote = { remote: boolean; ip: string; port: number; urls: string[]; local?: boolean; notice?: string; version?: string; autoProfiles?: boolean; platform?: System }
+export type Remote = { remote: boolean; ip: string; port: number; urls: string[]; local?: boolean; notice?: string; version?: string; autoProfiles?: boolean; platform?: System; name?: string }
 
 const NO_AUDIO: Audio = { sampleRate: 0, bufferSize: 0, sampleRates: [], bufferSizes: [] }
+
+// Mono, Dim and Mute of the output.
+export function useMonitor(report: (x: unknown) => void) {
+  const [monitor, setMonitor] = useState<Monitor>({ mono: false, dim: false, mute: false }), [own] = useState(() => new Own())
+  useNews<Monitor>('monitor', '/api/monitor', own, (d) => setMonitor(keep(d)))
+  const load = () => { get('/api/monitor').then(setMonitor).catch(() => {}) }
+  // Shown at once; the answer corrects it. If there is none, it goes back.
+  const setMonitorFlag = (patch: Partial<Monitor>) => {
+    const was = monitor
+    setMonitor((m) => ({ ...m, ...patch }))
+    own.run(post<Monitor>('/api/monitor', patch)).then(({ error, ...d }) => (error ? report(error) : setMonitor((m) => ({ ...m, ...d }))), (x) => { setMonitor(was); report(x) })
+  }
+  return { monitor, setMonitorFlag, load }
+}
 
 // onInput: another microphone is in use, with other channels.
 export function useDevices(watchMic: boolean, report: (x: unknown) => void, onInput: () => void, ownSettings: Own) {
@@ -26,7 +40,7 @@ export function useDevices(watchMic: boolean, report: (x: unknown) => void, onIn
   const [inputSwitching, setInputSwitching] = useState(false)
   const [audio, setAudio] = useState<Audio>(NO_AUDIO)
   const [remote, setRemote] = useState<Remote>({ remote: false, ip: '', port: 8777, urls: [], autoProfiles: true })
-  const [monitor, setMonitor] = useState<Monitor>({ mono: false, dim: false, mute: false })
+  const { monitor, setMonitorFlag, load: loadMonitor } = useMonitor(report)
   const [feedback, setFeedback] = useState<Feedback>({ enabled: true, active: false, frequency: 0, reductionDb: 0 })
   const [mic, setMic] = useState<{ on: boolean; blocked: boolean[] }>({ on: false, blocked: [] })
   const idle = !switching && !inputSwitching
@@ -44,11 +58,8 @@ export function useDevices(watchMic: boolean, report: (x: unknown) => void, onIn
   const asked = useRef(0)                                             // switching it just now is newer than an answer on its way
   usePoll<Feedback>('/api/feedback', 700, true, (d) => { if (!asked.current) setFeedback(keep(d)) })
 
-  const [ownMonitor] = useState(() => new Own())
-  useNews<Monitor>('monitor', '/api/monitor', ownMonitor, (d) => setMonitor(keep(d)))
-
   const load = () => {
-    get('/api/monitor').then(setMonitor).catch(() => {})
+    loadMonitor()
     return get('/api/settings').then((d) => { setRemote(d); return d })
   }
 
@@ -79,12 +90,6 @@ export function useDevices(watchMic: boolean, report: (x: unknown) => void, onIn
     } catch (x) { report(x) } finally { setSwitching(false) }
   }
 
-  // Shown at once; the answer corrects it. If there is none, it goes back.
-  const setMonitorFlag = (patch: Partial<Monitor>) => {
-    const was = monitor
-    setMonitor((m) => ({ ...m, ...patch }))
-    ownMonitor.run(post<Monitor>('/api/monitor', patch)).then(({ error, ...d }) => (error ? report(error) : setMonitor((m) => ({ ...m, ...d }))), (x) => { setMonitor(was); report(x) })
-  }
   const setFeedbackProtect = (enabled: boolean) => {
     setFeedback((f) => ({ ...f, enabled })); asked.current++
     post<Feedback>('/api/feedback', { enabled }).then(({ error, ...d }) => (error ? report(error) : setFeedback((f) => ({ ...f, ...d }))), report).finally(() => { asked.current-- })

@@ -1,7 +1,9 @@
 import type React from 'react'
 import { memo, useLayoutEffect, useRef, useState } from 'react'
+import { TOUCH } from './phone'
 import { useBars } from './meters'
 import { usePoll } from './usePoll'
+import { MidiSpotIn } from './midi'
 
 export type RoutingConfig = {
   master: number
@@ -21,7 +23,7 @@ const MAX_COL = 130         // a few strips stay together instead of spreading o
 // lower segment stretching to ~-inf — like a console fader.
 const UNITY = 0.75, MAX_DB = 6, MIN_DB = -70
 export const MAX_GAIN = Math.pow(10, MAX_DB / 20)   // ~1.995
-const posToDb = (p: number) => (p >= UNITY ? (MAX_DB * (p - UNITY)) / (1 - UNITY) : (MIN_DB * (UNITY - p)) / UNITY)
+export const posToDb = (p: number) => (p >= UNITY ? (MAX_DB * (p - UNITY)) / (1 - UNITY) : (MIN_DB * (UNITY - p)) / UNITY)
 export const posToGain = (p: number) => (p <= 0.001 ? 0 : Math.pow(10, posToDb(p) / 20))
 export const gainToPos = (g: number) => {
   if (g <= 0.0002) return 0
@@ -80,17 +82,19 @@ const Levels = memo(function Levels({ side, ins, outs, master, lines }: { side: 
 // if the outputs lead to something else and have no level here. fixed: the wires are
 // only shown. solo: a button on
 // every source; `now` is the one that plays alone. levels: dB of each wire, a quiet one is
-// drawn fainter. roles: what each source carries, to choose above it.
-export default function RoutingView({ config, onChange, side, sourceTitle, destTitle, blocked = [], sources, outputs, lines = same, strips = true, fixed = false, solo, hint, levels, roles }: {
+// drawn fainter. roles: what each source carries, to choose above it. speakers: the sources
+// are the signals of these loudspeakers.
+export default function RoutingView({ config, onChange, side, sourceTitle, destTitle, blocked = [], sources, outputs, lines = same, strips = true, fixed = false, solo, hint, levels, roles, speakers }: {
   config: RoutingConfig; onChange: (c: RoutingConfig) => void; side: 'in' | 'out'; sourceTitle: string; destTitle: string; blocked?: boolean[]
   sources?: [string, string][]; outputs?: [string, string][]; lines?: Lines; strips?: boolean; fixed?: boolean; solo?: { now: number; pick: (i: number) => void }; hint?: string
-  levels?: (number | null)[][]; roles?: { now: (string | null)[]; all: readonly (readonly [string, string, string])[]; pick: (i: number, role: string | null) => void }
+  speakers?: string[]; levels?: (number | null)[][]; roles?: { now: (string | null)[]; all: readonly (readonly [string, string, string])[]; pick: (i: number, role: string | null) => void }
 }) {
   const box = useRef<HTMLDivElement>(null)
   const svg = useRef<SVGSVGElement>(null)
-  const drag = useRef<{ kind: 'fader'; area: Area; idx: number } | { kind: 'wire'; from: number } | null>(null)
+  const drag = useRef<{ kind: 'fader'; area: Area; idx: number; from: DOMRect; off: number } | { kind: 'wire'; from: number; start?: { x: number; y: number } } | null>(null)
   const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null)   // a wire being pulled by mouse
   const [pick, setPick] = useState<{ from: number; to: number } | null>(null)   // or chosen by keyboard
+  const [tapped, setTapped] = useState<number | null>(null)                     // by finger: a source, until an output is tapped, too
   const [edit, setEdit] = useState<{ key: string; val: string } | null>(null)
   const [width, setWidth] = useState(1040)
   useLayoutEffect(() => {
@@ -104,8 +108,8 @@ export default function RoutingView({ config, onChange, side, sourceTitle, destT
 
   const nIn = config.numInputs, nOut = config.numOutputs, head = roles ? 34 : 0, H = head + (strips ? OUT.db + 68 : OUT.node + 68)
   const W = Math.max(width, nIn * MIN_COL, (nOut + 1) * MIN_COL)
-  const columns = (n: number) => { const c = Math.min(W / n, MAX_COL); return Array.from({ length: n }, (_, i) => (W - n * c) / 2 + (i + 0.5) * c) }
-  const key = `${W} ${nIn} ${nOut} ${strips}`
+  const columns = (n: number) => { const all = n * MIN_COL <= width ? width : W, c = Math.min(all / n, MAX_COL); return Array.from({ length: n }, (_, i) => (all - n * c) / 2 + (i + 0.5) * c) }      // what fits is there without scrolling
+  const key = `${W} ${width} ${nIn} ${nOut} ${strips}`
   const cols = useRef({ key: '', ins: [] as number[], outs: [] as number[], master: 0 })
   if (cols.current.key !== key) { const o = columns(nOut + +strips); cols.current = { key, ins: nIn ? columns(nIn) : [], outs: o.slice(0, nOut), master: o[nOut] } }
   const { ins, outs, master } = cols.current
@@ -125,20 +129,23 @@ export default function RoutingView({ config, onChange, side, sourceTitle, destT
     onChange({ ...config, matrix })
   }
 
-  const at = (e: { clientX: number; clientY: number }) => { const r = svg.current!.getBoundingClientRect(), z = r.width / W; return { x: (e.clientX - r.left) / z, y: (e.clientY - r.top) / z - head } }   // z: see Zoom.tsx
+  // A fader is moved from where the drawing was when it was grabbed. If something above it goes away
+  // meanwhile, such as the setup guide, the fader must not jump.
+  const place = () => svg.current!.getBoundingClientRect()
+  const at = (e: { clientX: number; clientY: number }, r = place()) => { const z = r.width / W; return { x: (e.clientX - r.left) / z, y: (e.clientY - r.top) / z - head } }   // z: see Zoom.tsx
   const move = (e: React.PointerEvent) => {
     const d = drag.current
     if (!d) return
-    const p = at(e)
-    if (d.kind === 'wire') return setCursor(p)
-    const f = d.area === 'in' ? IN : OUT
-    setGain(d.area, d.idx, posToGain(Math.max(0, Math.min(1, (f.bot - p.y) / (f.bot - f.top)))))
+    if (d.kind === 'wire') return setCursor(at(e))
+    const p = at(e, d.from), f = d.area === 'in' ? IN : OUT
+    setGain(d.area, d.idx, posToGain(Math.max(0, Math.min(1, (f.bot - p.y - d.off) / (f.bot - f.top)))))
   }
   const up = (e: React.PointerEvent) => {
     const d = drag.current
     if (d?.kind === 'wire') {
       const p = at(e), o = outs.findIndex((x) => Math.hypot(p.x - x, p.y - OUT.node) < 26)
       if (o >= 0) wire(d.from, o, true)
+      if (d.start) setTapped(o < 0 && tapped !== d.from && Math.hypot(p.x - d.start.x, p.y - d.start.y) < 12 ? d.from : null)
     }
     drag.current = null
     setCursor(null)
@@ -146,7 +153,7 @@ export default function RoutingView({ config, onChange, side, sourceTitle, destT
   // Only the main button: the menu of the other one must not disconnect anything.
   const pull = (e: React.PointerEvent, from: number) => {
     if (e.button) return false
-    drag.current = { kind: 'wire', from }; setCursor(at(e)); svg.current!.setPointerCapture(e.pointerId)
+    drag.current = { kind: 'wire', from, start: e.pointerType === 'touch' ? at(e) : undefined }; setCursor(at(e)); svg.current!.setPointerCapture(e.pointerId)
     return true
   }
 
@@ -172,6 +179,7 @@ export default function RoutingView({ config, onChange, side, sourceTitle, destT
   }
 
   const path = (x1: number, y1: number, x2: number, y2: number) => { const d = (y2 - y1) / 2; return `M${x1} ${y1}C${x1} ${y1 + d} ${x2} ${y2 - d} ${x2} ${y2}` }
+  const midi = (a: Area, i: number) => { const of = side === 'in' ? 'mic' : 'out'; return a === 'master' ? `${of}:master` : a === 'in' && speakers ? `speaker:${speakers[i]}` : `${of}:${a}:${i}` }
   const fader = (x: number, a: Area, i: number, name: string) => {
     const f = a === 'in' ? IN : OUT, g = gainOf(a, i), y = gainToY(g, f), reset = () => setGain(a, i, 1), field = `${a}${i}`
     return (<>
@@ -180,9 +188,10 @@ export default function RoutingView({ config, onChange, side, sourceTitle, destT
       <line x1={x - 9} x2={x + 9} y1={gainToY(1, f)} y2={gainToY(1, f)} stroke="var(--dim)" />
       <g tabIndex={0} role="slider" aria-label={`${name} volume`} aria-valuemin={MIN_DB} aria-valuemax={MAX_DB} aria-valuenow={g <= 0.0004 ? MIN_DB : +(20 * Math.log10(g)).toFixed(1)}
         aria-valuetext={g <= 0.0004 ? 'off' : `${gainDb(g)} dB`} style={{ cursor: 'ns-resize' }} onKeyDown={(e) => faderKey(e, a, i)} onDoubleClick={reset}
-        onPointerDown={(e) => { if (e.button) return; drag.current = { kind: 'fader', area: a, idx: i }; e.currentTarget.setPointerCapture(e.pointerId) }}>
-        <rect x={x - 15} y={y - 7} width={30} height={14} rx={3} fill="#dfe1e3" /><line x1={x - 15} x2={x + 15} y1={y} y2={y} stroke="#33363a" strokeWidth={2} />
+        onPointerDown={(e) => { if (e.button) return; const from = place(); drag.current = { kind: 'fader', area: a, idx: i, from, off: e.pointerType === 'touch' ? y - at(e, from).y : 0 }; e.currentTarget.setPointerCapture(e.pointerId) }}>
+        {TOUCH && <rect className="grip" x={x - 24} y={y - 24} width={48} height={48} />}<rect x={x - 15} y={y - 7} width={30} height={14} rx={3} fill="#dfe1e3" /><line x1={x - 15} x2={x + 15} y1={y} y2={y} stroke="#33363a" strokeWidth={2} />
       </g>
+      <MidiSpotIn x={x} top={f.top} bot={f.bot} target={midi(a, i)} label={side === 'in' ? `Microphone: ${name}` : name} />
       <foreignObject x={x - 27} y={f.db} width={54} height={28}>
         <input className="field" aria-label={`${name} volume in dB`} value={edit?.key === field ? edit.val : gainDb(g)} style={{ width: 54, height: 26, padding: 0, textAlign: 'center', fontSize: 14 }}
           onFocus={(e) => { setEdit({ key: field, val: gainDb(g) }); e.currentTarget.select() }} onChange={(e) => setEdit({ key: field, val: e.target.value })}
@@ -222,14 +231,16 @@ export default function RoutingView({ config, onChange, side, sourceTitle, destT
             {fader(x, 'in', i, src(i)[1])}
             {phase(solo ? x - 14 : x, IN.phase, config.inputs[i]?.phase ?? false, src(i)[1], () => flip('in', i))}
             {solo && key_(x + 14, IN.phase, solo.now === i, ['S', 'var(--accent)', 'var(--on-accent)'], `${src(i)[1]} solo`, () => solo.pick(i))}
+            {TOUCH && !fixed && <circle className="grip" cx={x} cy={IN.node} r={24} onPointerDown={(e) => pull(e, i)} />}
             {fixed ? <circle cx={x} cy={IN.node} r={8} fill={config.matrix[i]?.some(Boolean) ? 'var(--accent)' : 'var(--line)'} stroke="var(--bg)" strokeWidth={2} /> : <circle cx={x} cy={IN.node} r={8} tabIndex={0} role="button" aria-label={sources ? `Connect ${src(i)[1]}` : `Connect source ${i + 1}`} aria-expanded={pick?.from === i}
-              fill={config.matrix[i]?.some(Boolean) ? 'var(--accent)' : 'var(--line)'} stroke="var(--bg)" strokeWidth={2} style={{ cursor: 'crosshair' }}
+              fill={config.matrix[i]?.some(Boolean) ? 'var(--accent)' : 'var(--line)'} stroke={tapped === i ? '#fff' : 'var(--bg)'} strokeWidth={2} style={{ cursor: 'crosshair' }}
               onPointerDown={(e) => pull(e, i)} onKeyDown={(e) => nodeKey(e, i)} onBlur={() => setPick(null)} />}
           </g>
         ))}
         {outs.map((x, o) => (
           <g key={o}>
-            <circle cx={x} cy={OUT.node} r={pick?.to === o ? 11 : 8} fill={blocked[o] ? 'var(--warn)' : config.matrix.some((r) => r[o]) ? 'var(--accent)' : 'var(--line)'} stroke={pick?.to === o ? '#fff' : 'var(--bg)'} strokeWidth={2} />
+            {tapped !== null && !fixed && <circle className="grip" cx={x} cy={OUT.node} r={26} role="button" aria-label={`${config.matrix[tapped]?.[o] ? 'Disconnect from' : 'Connect to'} ${dst(o)[1]}`} onClick={() => { wire(tapped, o, !config.matrix[tapped]?.[o]); setTapped(null) }} />}
+            <circle cx={x} cy={OUT.node} pointerEvents={tapped !== null ? 'none' : undefined} r={pick?.to === o || tapped !== null ? 11 : 8} fill={blocked[o] ? 'var(--warn)' : config.matrix.some((r) => r[o]) ? 'var(--accent)' : 'var(--line)'} stroke={pick?.to === o || tapped !== null ? '#fff' : 'var(--bg)'} strokeWidth={2} />
             {strips && phase(x, OUT.phase, config.outputs[o]?.phase ?? false, `Output ${dst(o)[1]}`, () => flip('out', o))}
             {strips && fader(x, 'out', o, `Output ${dst(o)[1]}`)}
             <text x={strips ? x + 16 : x} y={OUT.phase + 5} textAnchor={strips ? undefined : 'middle'}>{dst(o)[0]}{outputs && <title>{dst(o)[1]}</title>}</text>
@@ -240,7 +251,7 @@ export default function RoutingView({ config, onChange, side, sourceTitle, destT
         </g>
       </svg>
     </div>
-    <p className="hint">{!fixed && 'Pull a line from an upper dot to a lower one to connect them. Pull a line away to disconnect it. '}Double-click a fader for 0 dB. Ø inverts the phase.{solo && ' S plays one alone.'}{hint && ` ${hint}`}</p>
+    <p className="hint">{!fixed && (TOUCH ? 'Tap an upper dot, then a lower one, to connect or disconnect them. ' : 'Pull a line from an upper dot to a lower one to connect them. Pull a line away to disconnect it. ')}{!TOUCH && 'Double-click a fader for 0 dB. '}Ø inverts the phase.{solo && ' S plays one alone.'}{hint && ` ${hint}`}</p>
     <p className="sr" role="status">{pick ? `${src(pick.from)[1]} to ${dst(pick.to)[1]}: ${config.matrix[pick.from]?.[pick.to] ? 'connected' : 'not connected'}. Arrows choose, Enter changes, Escape ends.` : ''}</p>
   </>)
 }

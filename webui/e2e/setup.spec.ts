@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import { test, expect } from '@playwright/test'
 
 test('the setup guide leads through a first start and stays away afterwards', async ({ page }) => {
@@ -44,7 +45,7 @@ test('on Linux the guide has no steps of macOS, and one button makes VSC the out
     const path = new URL(route.request().url()).pathname
     if (route.request().method() === 'POST') { sent.push(`${path} ${route.request().postData()}`); if (path === '/api/setup/output') selected = true; return route.fulfill({ json: { ok: true } }) }
     return route.fulfill({ json: ({ '/api/eq': { global: [], channels: [[], []], numChannels: 2 }, '/api/setup': { device: 'VSC 16ch', microphone: 'granted', selected, status: '' },
-      '/api/settings': { remote: false, local: true, urls: [], version: '1.4.0', platform: 'linux' } } as Record<string, object>)[path] ?? {} })
+      '/api/settings': { remote: false, local: true, urls: [], version: '1.5.0', platform: 'linux' } } as Record<string, object>)[path] ?? {} })
   })
   await page.goto('/?window')
   const guide = page.getByRole('region', { name: 'Setup guide' })
@@ -72,4 +73,22 @@ test('on a Mac nothing quits VSC from the page', async ({ page }) => {
   await page.keyboard.press('Control+q')
   await page.waitForTimeout(200)
   expect(sent).not.toContain('/api/window')
+})
+
+// The same file is read with another decoder in android/app/src/test, CodeTest.kt.
+const [LINK, ...CODE] = fs.readFileSync(new URL('./pairing-code.txt', import.meta.url), 'utf8').trim().split('\n')
+test('another device is paired with a code, which is shown on the computer only', async ({ page }) => {
+  let local = true
+  await page.route('**/api/**', (route) => route.fulfill({ json: ({ '/api/eq': { global: [], channels: [[], []], numChannels: 2 }, '/api/settings': { remote: true, local, urls: local ? [LINK, LINK.replace('192.0.2.10', 'studio.local')] : [], platform: 'mac' } } as Record<string, object>)[new URL(route.request().url()).pathname] ?? {} }))
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const settings = page.getByRole('region', { name: 'Settings' }), code = settings.getByRole('img', { name: 'Pairing code' })
+  await expect(settings.locator('code')).toHaveText([LINK, LINK.replace('192.0.2.10', 'studio.local')])
+  const drawn = await code.locator('path').getAttribute('d'), rows = CODE.map(() => Array(CODE.length).fill('0'))
+  for (const [, x, y, n] of drawn!.matchAll(/M(\d+) (\d+)h(\d+)v1h-\d+z/g)) rows[+y - 4].fill('1', +x - 4, +x - 4 + +n)
+  expect(rows.map((r) => r.join(''))).toEqual(CODE)
+  await expect(code).toHaveAttribute('viewBox', `0 0 ${CODE.length + 8} ${CODE.length + 8}`)              // with a white edge
+  local = false
+  await page.reload(); await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await expect(settings).toContainText('This device is paired with the Mac'); await expect(code).toHaveCount(0)
 })

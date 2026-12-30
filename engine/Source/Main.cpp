@@ -2,6 +2,7 @@
 #include "AudioEngine.h"
 #include "ControlServer.h"
 #include "ControlsView.h"
+#include "MenuBar.h"
 #include "Platform.h"
 #include "SystemAudio.h"
 #include <cstdlib>
@@ -75,8 +76,9 @@ public:
 
     void shutdown() override
     {
-        portTimer.stopTimer();
+        everySecond.stopTimer();
         waiting = nullptr;
+        menuBar = nullptr;
         mainWindow = nullptr;
         if (server) server->stop();
         if (engine) engine->stop();
@@ -92,8 +94,48 @@ private:
     void showWindow()
     {
         if (mainWindow == nullptr) return;
+        if (menuBar != nullptr) menuBar->close();
+        MenuBar::setInDock (true);
+        mainWindow->setVisible (true);
         mainWindow->setMinimised (false);
         mainWindow->toFront (true);
+        juce::Process::makeForegroundProcess();
+    }
+
+    // All sound of the computer may be running through us, so closing the window must not end that.
+    // The icon in the menu bar brings it back. A desktop without a place for such icons keeps it
+    // where it has the minimised ones. Cmd-Q quits, on Linux Ctrl-Q or the button in the settings.
+    void hideWindow()
+    {
+        if (mainWindow == nullptr) return;
+        if (menuBar == nullptr || ! menuBar->isThere()) { mainWindow->setMinimised (true); return; }
+        MenuBar::leaveFullScreen (mainWindow->getWindowHandle(), []
+        {
+            auto* a = self();
+            if (a == nullptr || a->mainWindow == nullptr) return;
+            a->mainWindow->setVisible (false);
+            followWindows();
+        });
+    }
+
+    // In the Dock while there is a window, also if it is only that of a plugin.
+    static void followWindows()
+    {
+        bool any = false;
+        for (int i = juce::TopLevelWindow::getNumTopLevelWindows(); --i >= 0;)
+            any = any || juce::TopLevelWindow::getTopLevelWindow (i)->isVisible();
+        MenuBar::setInDock (any);
+    }
+
+    void onWindow (const juce::String& what, int height, bool more)
+    {
+        if (what == "quit") return quit();
+        if (what == "show") return showWindow();
+        if (what == "hide") return hideWindow();
+        if (menuBar == nullptr) return;
+        if (what == "openMenu" || what == "openMore") menuBar->open (what == "openMore");
+        else if (what == "closeMenu") menuBar->close();
+        else menuBar->setHeight (height, more);
     }
 
     static VSCApplication* self() { return dynamic_cast<VSCApplication*> (juce::JUCEApplicationBase::getInstance()); }
@@ -106,11 +148,17 @@ private:
             engine->start();   // picks a default output; non-fatal on failure
 
         server = std::make_unique<ControlServer> (*engine, controlPort(), resolveWebuiDir());
-        server->onWindow = [] (bool show) { juce::MessageManager::callAsync ([show] { if (auto* a = self()) { if (show) a->showWindow(); else quit(); } }); };
+        server->onWindow = [] (const juce::String& what, int height, bool more) { juce::MessageManager::callAsync ([=] { if (auto* a = self()) a->onWindow (what, height, more); }); };
         server->start();
-        portTimer.startTimer (1000);
+        everySecond.startTimer (1000);
 
-        if (hasDisplay()) mainWindow = std::make_unique<MainWindow> (getApplicationName(), *engine, *server);
+        if (hasDisplay())
+        {
+            mainWindow = std::make_unique<MainWindow> (getApplicationName(), *engine, *server);
+            mainWindow->onClose = [this] { hideWindow(); };
+            menuBar = std::make_unique<MenuBar> (server->getLocalUrl() + "/?menu", [this] { return server != nullptr && server->isListening(); }, [this] { showWindow(); });
+            MenuBar::onReopen ([] { if (auto* a = self()) a->showWindow(); });
+        }
         else juce::Logger::writeToLog ("There is no display. The controls are at " + server->getLocalUrl());
         engine->getPlugins().restore();   // last, because a plugin can take its time
     }
@@ -167,10 +215,8 @@ private:
            #endif
         }
 
-        // All sound of the computer may be running through us, so closing the window
-        // must not end that. It goes to the Dock, or where the desktop keeps minimised
-        // ones; Cmd-Q quits, on Linux Ctrl-Q or the button in the settings.
-        void closeButtonPressed() override { setMinimised (true); }
+        std::function<void()> onClose;
+        void closeButtonPressed() override { if (onClose) onClose(); }
     };
 
    #if JUCE_LINUX
@@ -180,7 +226,14 @@ private:
     std::unique_ptr<AudioEngine> engine;
     std::unique_ptr<ControlServer> server;
     std::unique_ptr<MainWindow> mainWindow;
-    juce::TimedCallback portTimer { [this] { if (server != nullptr) server->retryIfNotListening(); } };     // while another program has the port. Also without a window
+    std::unique_ptr<MenuBar> menuBar;
+    juce::TimedCallback everySecond { [this]                                                                  // also without a window
+    {
+        if (server != nullptr) server->everySecond();
+        if (menuBar == nullptr) return;
+        menuBar->setMuted (engine->getMonitorMute());
+        followWindows();
+    } };
 };
 
 START_JUCE_APPLICATION (VSCApplication)

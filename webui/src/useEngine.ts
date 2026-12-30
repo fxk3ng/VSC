@@ -1,3 +1,4 @@
+import { inApp } from './phone'
 import { useEffect, useRef, useState } from 'react'
 import { RoutingConfig } from './RoutingView'
 import { get, NOT_PAIRED, post as send, QUICKLY } from './api'
@@ -12,6 +13,7 @@ import { Band, intToLfoShape, intToType, lfoShapeToInt, typeToInt } from './dsp'
 import { AutoEqFilter, AutoEqModel, EMPTY_CATALOG, loadCatalog, modelLabel, modelToBands, updateCatalog } from './autoeq'
 import { baseOf, CHANGED, measuredWith, NO_ROOM, NONE, TAIL, useLibrary } from './library'
 import { usePlugins } from './usePlugins'
+import { useMidi } from './midi'
 import { Bus, Out, useSpeakerSetup } from './speakerSetup'
 import { fetchLoudspeaker, fetchLoudspeakers, Loudspeaker, storedLoudspeakers } from './loudspeakers'
 
@@ -87,7 +89,7 @@ export function useEngine() {
   const [loaded, setLoaded] = useState(false)   // the first EQ answer is in, or failed
   const [listening, setListening] = useState<ListeningState>(NOTHING), phones = listening.now === 'headphones'
   // What headphones have no use for is not there with them.
-  const [wanted, showView] = useState<View>('eq'), view: View = phones && (wanted === 'speakers' || wanted === 'measure') ? 'eq' : wanted
+  const [wanted, showView] = useState<View>(inApp === 'settings' ? 'apps' : (inApp as View | null) ?? 'eq'), view: View = phones && (wanted === 'speakers' || wanted === 'measure') ? 'eq' : wanted
   // EQ/mix exists on two sides: 'out' = physical output (VSC → out); 'in' = the
   // input-processing path (mic → VSC). Each keeps its own rack, bypass & undo.
   const side: 'in' | 'out' = view === 'mic' ? 'in' : 'out'
@@ -111,11 +113,11 @@ export function useEngine() {
   const [problem, setProblem] = useState(''), reachable = useRef(true)
   reachable.current = connected !== false
   const report = (x: unknown) => { if (reachable.current) setProblem(x instanceof Error ? x.message : String(x)) }
-  const [showSettings, setShowSettings] = useState(false)
+  const [showSettings, setShowSettings] = useState(inApp === 'settings')
   // What of the sound, and of the settings, was changed here and is on its way.
   const [own] = useState(() => new Own()), [ownSettings] = useState(() => new Own())
   const dev = useDevices(showSettings || view === 'mic', report, () => { loadIn(); setActive(-1) }, ownSettings), { output, setOutput, setSwitching } = dev
-  const apps = useApps(view === 'apps', report, ownSettings)
+  const apps = useApps(view === 'apps', report, ownSettings), midi = useMidi(showSettings, report)
   // Live-signal visualization mode. Off by default so the spectrum isn't polled/
   // rendered at ~24 Hz unless the user wants it. Persisted across reloads.
   const [viz, setVizState] = useState<'off' | 'wave' | 'bars'>(() => {
@@ -411,7 +413,7 @@ export function useEngine() {
     setSelectedId(sec.some((b) => b.id === selectedId) ? selectedId : (sec[0]?.id ?? null))
   }
   // Only what is shown: what a step did somewhere else would go unnoticed.
-  undoRef.current = pluginOpen ? () => plugins.undo(pluginOpen) : view === 'speakers' || view === 'routing' ? setup.undo
+  undoRef.current = midi.assigning ? midi.undo : pluginOpen ? () => plugins.undo(pluginOpen) : view === 'speakers' || view === 'routing' ? setup.undo
     : view === 'mic' && micPart === 'routing' ? micSteps.undo : view === 'eq' || view === 'mic' ? undo : () => {}
 
   const patchBand = (id: number, patch: Partial<Band>) =>
@@ -590,7 +592,7 @@ export function useEngine() {
 
   return {
     ...dev, ...apps,
-    showSetup, setShowSetup, loaded, side, rackOut, rackIn, numChannels, active, setActive, selectedId, setSelectedId: useStable(setSelectedId), showOut, setShowOut,
+    midi, showSetup, setShowSetup, loaded, side, rackOut, rackIn, numChannels, active, setActive, selectedId, setSelectedId: useStable(setSelectedId), showOut, setShowOut,
     connected, unpaired, problem, setProblem, showSettings, setShowSettings, viz, setViz, presets, presetError, presetAll, setPresetAll, activePreset, catalog, catalogMissing, hpFilter, setHpFilter, updating, updateMsg, view, setView,
     rack, bypass, canUndo, routing, numCh, routeTo, stepRouting, micSteps, takenOver, bands, undo, patchBand: useStable(patchBand), addBand: useStable(addBand), removeBand: useStable(removeBand),
     plugins, micPart, setMicPart, lib, setupFrom, setSetupFrom, part, setPart, tab, setTab, toUse, settle, bypassed, clearStage, renamed,

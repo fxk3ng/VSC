@@ -17,7 +17,11 @@ public:
         addAndMakeVisible (page);
         setOpaque (true);
         timerCallback();
+       #if JUCE_LINUX
+        startTimer (250);                 // also looks whether it can be seen
+       #else
         startTimer (1000);
+       #endif
     }
 
     // Beside the visible area until the page is drawn, so that no white page flashes up. And a
@@ -68,6 +72,10 @@ private:
 
     void timerCallback() override
     {
+       #if JUCE_LINUX
+        const auto* peer = getPeer();
+        if (const bool now = isShowing() && peer != nullptr && ! peer->isMinimised(); loaded && now != seen) { seen = now; page.evaluateJavascript (platform::saySeen (seen)); }
+       #endif
         if (loaded) return;
         if (! server.isListening())
         {
@@ -89,7 +97,7 @@ private:
         }
     }
 
-    void pageLoaded() { loaded = true; resized(); repaint(); }
+    void pageLoaded() { loaded = true; seen = true; resized(); repaint(); }
     void pageFailed (const juce::String& error)
     {
         if (loaded) return;             // a link that opened outside also ends up here
@@ -101,6 +109,7 @@ private:
     AudioEngine& engine;
     ControlServer& server;
     bool requested = false, loaded = false;
+    [[maybe_unused]] bool seen = true;
     juce::String message;
     Page page;
 };

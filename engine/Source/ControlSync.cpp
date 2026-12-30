@@ -120,6 +120,7 @@ juce::String ControlServer::changesJson()
         for (auto* what : { "id", "on", "loaded", "first", "count", "problem" }) plugins << p[chain][what].toString();
     part ("plugins", plugins << p["searching"].toString() << p["version"].toString());
 
+    part ("midi", mark() << juce::JSON::toString (midiToVar(), true));
     part ("presets", mark() << presetChanges.load());
     part ("measurements", mark() << measurementChanges.load());
     out << '}';

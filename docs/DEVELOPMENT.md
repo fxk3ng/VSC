@@ -79,6 +79,11 @@ thread, and keeps their settings in `plugins.json`. A sweep skips the plugin. Tw
 Whatever loads plugins must export no symbols (`-no_exported_symbols`, on Linux `--exclude-libs,ALL`). Many plugins contain JUCE, too, and macOS would merge its symbols
 with ours; that crashed in the tests.
 
+MIDI comes in three layers. `MidiDevices.*` opens devices, and only while a fader is assigned or a page wants to assign one. `MidiLogic.h` is
+without devices or time: it reads controls (7 and 14 bits, pitch bend, endless knobs), finds the one that is being moved (`Learner`), and lets a fader
+wait for its control (`Pickup`). `ControlMidi.cpp` gives each fader a name, such as `app:<id>`, `out:master` or `eq:out:-1:0`, and moves it on a thread
+of its own, at most 50 times a second. In the web UI, `midi.tsx` puts a spot on every fader; a new fader needs one, too, and `webui/sync/midi.spec.ts` looks for faders without.
+
 Measurements are one file each (`engine/Source/MeasurementStore.h` describes the format). The engine only checks the
 frame and stores them; the web UI calculates the filters (`webui/src/measure.ts`, `useStages.ts`) from the impulse
 responses each time. Which measurement plays is known by the label of the stage: `<name>, <curve> · measured (3 positions)`.
@@ -124,9 +129,15 @@ scripts/build_linux.sh                                   # .deb, .rpm and .tar.g
 
 The packages run on systems that are as new as the one they were built on, or newer. So those of a release are built in a clean Debian 12, for each processor.
 
+The Android app in `android/` needs a JDK 17 or newer and the Android SDK (platform 37.2). `scripts/build_release.sh` builds it, too, if there is an SDK:
+
+```sh
+cd android && ./gradlew :app:assembleRelease       # app/build/outputs/apk/release/
+```
+
 The first engine build downloads JUCE and cpp-httplib and applies the patch in `engine/patches/` for this system.
 
-After changing a dependency, run `scripts/collect_licenses.sh`. The version number is in `engine/CMakeLists.txt`,
+After changing a dependency, run `scripts/collect_licenses.sh`. The version number is in `engine/CMakeLists.txt` (the Android app takes it from there),
 `webui/package.json` and both `manifest.json` files. The driver has its own in `scripts/build_driver.sh`; raise it whenever the driver
 changed, and only then: the installer restarts coreaudiod for another version, and leaves it alone for the same one.
 
@@ -140,6 +151,8 @@ packaging/test_uninstall.sh                    # uninstaller, in a temporary fol
 packaging/test_install.sh                      # when the installer restarts coreaudiod, also there
 node browser-extension-test.mjs                # browser extensions, logic
 node browser-extension-live-test.mjs           # and in the real Firefox and Chromium, silently, 30 s
+android/test.sh                                # Android app, logic
+android/test.sh emulator-5554                  # and on a phone or emulator, against webui/dev/mock-engine.mjs, 1 min
 ```
 
 The app icon is drawn in `packaging/icon/icon.mjs`; `node packaging/icon/make.mjs` makes all files from it, for every system and size.
@@ -154,7 +167,7 @@ With a running engine: `npm run dev`.
 
 The app itself has switches for tests: `VSC_TEST_NO_AUDIO=1` opens no device and changes no system setting,
 `VSC_TEST_OUTPUTS` names a file with made-up outputs (`uid|channels`), `VSC_TEST_SIGNAL=1` runs the whole chain with a made-up signal,
-`VSC_TEST_PORT` sets the port, `CFFIXED_USER_HOME` (on Linux `HOME`) gives it a settings folder of its own, and
+`VSC_TEST_MIDI` names a file with made-up MIDI devices (lines `+ id|name`, `- id`, `> id b0 07 40`; `real` for those of the computer), `VSC_TEST_PORT` sets the port, `CFFIXED_USER_HOME` (on Linux `HOME`) gives it a settings folder of its own, and
 `VSC_TEST_PLUGINS` is searched for plugins instead of the folders of the system (and of the Audio Units only those by Apple are listed). Never
 put a real `com.apple.quarantine` on a test plugin, macOS then asks the user about it; `VSC_TEST_QUARANTINE` names another mark. The tests build a plugin that can crash and hang on purpose
 (`engine/tests/plugin/`); it is not part of a release.
@@ -175,8 +188,16 @@ however that ends, and the session manager brings the apps back to the output th
 - **WebKitGTK** shows the window. It is loaded while VSC runs; without it, or without a display, the controls are at http://localhost:8777. It is in a process of its own. The patch for JUCE finds it by the names that every system has, and ends that process if VSC crashes.
 - To see what is connected: `pw-link -l`, `pw-top`, `wpctl status`. In a virtual machine short cycles drop out without VSC, too: look with `cyclictest`.
 
+- **The icon** (`linux/MenuBar.cpp`) goes over the session bus as a StatusNotifierItem, with a menu as dbusmenu, because GNOME passes no click on. Without a watcher on the bus that shows icons, `isThere()` is false and
+  closing minimises the window. Coordinates in `Activate` are where the click was; from the menu there are none, and the panel goes to the end of the desktop's bar.
+- **Pages do not notice that they are hidden**, because WebKitGTK is in a window of ours. `platform::saySeen()` tells them; else the closed panel went on asking for levels (275 packets/s, with it 3).
+
 ## Things to know on macOS
 
+- **The window and the icon** (`mac/MenuBar.mm`): closing hides the window, and `setInDock` follows whether any window is left, also that of a plugin. The panel is a non-activating `NSPanel`, so the app in front stays there. It closes when it
+  loses the keyboard, so a window that opens closes it, too. Opening VSC again arrives as the Apple event `rapp`, which JUCE does not pass on. The size comes from the page (`sizeMenu`).
+  The icon belongs to another process, and since macOS 27 `NSApp.currentEvent` need not be the click (Apple TN3212): held keys are asked for with `NSEvent.modifierFlags`. Each click writes a line to the system log:
+  `log show --last 5m --predicate 'process == "VSC Engine" AND eventMessage BEGINSWITH "VSC icon"'`.
 - **Never force-quit an engine that hangs while it opens a device.** Once, all sound input of the Mac was
   stuck afterwards until `sudo killall coreaudiod`.
 - **Restart coreaudiod as rarely as possible.** Apple's `AirPlayXPCHelper` keeps running and seems to register
@@ -196,6 +217,26 @@ however that ends, and the session manager brings the apps back to the output th
 `build_release.sh` signs ad hoc. With a Developer ID, set `VSC_SIGN_APP` and `VSC_SIGN_PKG` (see the top of the
 script), then run `xcrun notarytool submit` and `xcrun stapler staple` on the `.pkg`. The "Open Anyway" step goes away
 and permissions survive updates.
+
+## Android app
+
+Kotlin and Compose, without Google services and without any library for the network or the camera. It talks to the same REST API as the web UI, with the token in the
+cookie `vsc_pair`.
+
+- `Remote.kt` is the connection and all that is shown: it watches the marks of `/api/changes` and fetches a part when its mark has changed, only while the app is on the screen.
+  `Own.kt` keeps a fader where the finger has put it until VSC reports the same. `Volume.kt` has the way of a fader, which has to stay the same as in `RoutingView.tsx` and `MidiLogic.h`.
+- `Screen.kt` has the three pages at the bottom, the master above them, and the way back. `Tile.kt` is the volume: `isSideways` decides once, at the end of the touch slop, whether a finger moves it or
+  scrolls the page. `RemoteTest.kt` swipes over the tiles at several angles and speeds; no volume may move.
+- `WebPage.kt` is one view of the web UI in a WebView, `/?app=` with `eq`, `routing`, `speakers`, `measure`, `mic`, `apps` or `settings`: without the bar, its name in `document.title` for the bar of the app.
+  It opens nothing but the paired address; other links go to the browser.
+- `Search.kt` asks all neighbours for VSC, only after a tap. Who does not answer like VSC does to a stranger never gets to see the token. `SearchTest.kt` checks that.
+- The code in Settings is made in `webui/src/qr.ts` and read with ZXing in the app. `webui/e2e/pairing-code.txt` is the sample that both sides are tested with.
+- `targetSdk` is 36. From 37 on, Android asks the user before an app may use the local network, so `ACCESS_LOCAL_NETWORK` has to be asked for while pairing.
+- **Who signs it.** Android installs an update only if the same key has signed it. Without `android/signing.properties` (see `app/build.gradle.kts`) the release is signed with the
+  debug key of the computer that builds it: good for testing, not for publishing. The key and its password are not in the repository; whoever loses them cannot publish updates any more.
+
+For the picture in the README: `PAIR=<32 letters> node webui/dev/mock-engine.mjs webui/dist 8798`, `adb reverse tcp:8798 tcp:8798`, and share
+`http://localhost:8798/?pair=<the same>` with the app.
 
 ## Publishing a version
 
@@ -227,6 +268,12 @@ while something moves; when one is new, it fetches that part (`useNews`, or `par
 - Filters from a measurement are calculated in the page. After a change from elsewhere it gives up its choice (`others` in `useStages.ts`); otherwise two pages would send theirs in turns.
 - A new part of the settings needs its mark in `changesJson()`, and a test in `sync.spec.ts`.
 
+**Touch and phones** (`phone.ts`, `webui/e2e/phone.spec.ts`). `data-touch` on the page: a finger is the pointer; `data-phone`: it is also at most 600 px wide. What is not to grab lets the page scroll
+(`touch-action`), and what is has a larger area around it (`grip`). Faders are `Range` in `ui.tsx`: with a finger they move from where they are, as the browser's own would jump to it.
+
+**The panel in the menu bar** (`Menu.tsx`, `/?menu`) is a page of its own, loaded apart from `App.tsx`. With `#more` it also shows `MenuMore.tsx`, below the apps, so that nothing else moves: `MenuBar` sets that
+after a click with the Option key, and remembers a height for each of the two. It uses the same hooks for apps, monitor and Routing, and the rows are chosen by `useAppList`, as in the view Apps.
+
 - Blue is only for what is on. A view, a tab or a card that is open is marked in white; the one next step is a white button.
 - Nothing moves under the pointer: no state changes the weight of a label, and buttons are disabled instead of hidden.
 - Every change to EQ and routing can be undone, with its name. A label ends in ` · changed` after a change by hand (`library.ts`).
@@ -250,6 +297,9 @@ Everything is mirrored per side (`…` / `…/in` = output / input).
 | `POST /api/speakers/noise` | A short noise from one loudspeaker, `{role, channel}`; the channel is for one of several subwoofers. Through wires, faders and EQ; in plain 2.0 `L` and `R` through the matrix. 409 if it is off or not connected |
 | `POST /api/listening` | `{mode: "headphones", "loudspeakers" or "multichannel", device, channel}` |
 | `GET/POST /api/routing` · `/api/routing/in` | Mixer matrix, per-strip gain/phase, master. A POST can have only a part; `null` in a list leaves that one as it is |
+| `GET /api/midi` | `{devices, links: [{target, label, device, control, kind, channel, number, connected, at}], pickup, learn, hint, moved}`. `at` (0..1): the fader waits, and the control is there |
+| `POST /api/midi` | One of `{open: true}` (keeps the devices open for 5 s), `{learn: "<fader>", label}` (empty = stop), `{remove: "<fader>"}`, `{links}` (all of them, for Undo), `{pickup}` |
+| `POST /api/window` | Only on the computer itself: `{do: "show", "hide", "quit", "openMenu", "openMore", "closeMenu" or "sizeMenu", height, more}` |
 | `GET /api/changes` | A short mark for each part of the settings (`{sound, mic, routing, …}`). It is another one after a change of that part, and after a start |
 | `GET /api/output-devices` · `POST /api/output-device` | List / select output |
 | `GET /api/input-devices` · `POST /api/input-device` | List / select input (`{uid}`, `"none"` = off) |

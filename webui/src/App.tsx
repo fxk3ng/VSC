@@ -5,7 +5,9 @@ import Crash from './Crash'
 import EqView from './EqView'
 import { CHANGED, TAIL } from './library'
 import MeasureView from './MeasureView'
+import { MidiBar, MidiContext } from './midi'
 import MicView from './MicView'
+import { inApp } from './phone'
 import { LISTEN } from './OutputOf'
 import SettingsPanel from './SettingsPanel'
 import SetupGuide from './SetupGuide'
@@ -43,8 +45,12 @@ export default function App() {
   const state = connected ? (device ? device + rate : 'Connected') : connected === null ? 'Connecting' : e.unpaired ? 'Not paired' : 'Engine not running'
   const freq = feedback.frequency >= 1000 ? `${(feedback.frequency / 1000).toFixed(1)} kHz` : `${Math.round(feedback.frequency)} Hz`
 
+  // In the app for Android, the bar is that of the app, and it takes the name from here.
+  const alone = inApp === 'settings' && e.showSettings, name = alone ? 'Settings' : e.view === 'eq' ? 'Equalizer' : e.view === 'apps' ? 'Scenes and ducking' : VIEWS.find(([v]) => v === e.view)![1]
+  useEffect(() => { if (inApp && e.loaded) document.title = `${name} · VSC` }, [name, e.loaded])
+
   return (<>
-    <header className="bar">
+    {!inApp && <header className="bar">
       <h1><svg viewBox="0 0 24 16" aria-hidden="true"><path d="M1 14C6.5 14 7 3 12 3S17.5 14 23 14" /><circle cx="12" cy="3" r="2.3" /></svg>VSC</h1>
       <nav aria-label="View">
         {VIEWS.slice(0, e.phones ? 4 : 6).map(([v, name, title]) => <button type="button" className="tab" key={v} aria-current={e.view === v ? 'page' : undefined} title={title} onClick={() => e.setView(v)}>{name}</button>)}
@@ -66,7 +72,7 @@ export default function App() {
       <Btn aria-expanded={e.showSettings} on={e.showSettings} onClick={() => e.setShowSettings((s) => !s)}>Settings</Btn>
       <span className={`state ${connected ? 'up' : connected === false ? 'down' : ''}`} role="status" title={state}><i /><span>{state}</span></span>
       <Zoom />
-    </header>
+    </header>}
 
     {connected === false && e.unpaired && <div className="note bad" role="alert"><b>This device is not paired any more.</b> Open the new pairing link: on the computer that runs VSC, in Settings &gt; Other devices.</div>}
     {connected === false && !e.unpaired && <div className="note bad" role="alert"><b>The VSC engine is not running.</b> Changes made here have no effect. Open the VSC Engine app; this page reconnects by itself.</div>}
@@ -75,11 +81,11 @@ export default function App() {
     {open && e.pair + 1 > Math.max(2, open.channels) && <div className="note bad" role="alert"><b>No sound: {open.name} has no channels {e.pair}/{e.pair + 1} at the moment.</b> Choose others in Settings. Some devices have fewer channels at a high sample rate.</div>}
     {feedback.active && <div className="note bad" role="alert"><b>Feedback detected{feedback.frequency > 0 ? ` at ${freq}` : ''}.</b> VSC is filtering and
       limiting the output. Turn the microphone or the loudspeakers down, or move them further apart.</div>}
-    <SetupGuide e={e} onTour={() => setTour(true)} />
+    {!inApp && <SetupGuide e={e} onTour={() => setTour(true)} />}
     {e.showSettings && <Crash of="settings"><SettingsPanel e={e} onTour={() => setTour(true)} /></Crash>}
 
-    <main>
-      <Crash of={e.view}>
+    <MidiContext.Provider value={e.midi}><main hidden={alone}>
+      {!alone && <Crash of={e.view}>
       {e.view === 'eq' && <EqView e={e} />}
       {e.view === 'apps' && <AppsView e={e} />}
       {e.view === 'mic' && <MicView e={e} />}
@@ -88,8 +94,9 @@ export default function App() {
       {e.view === 'routing' && (!e.routing ? <p className="empty">Loading…</p>
         : e.bus.length ? <SignalRouting e={e} routing={e.routing} device={device ?? 'Output'} />
         : <PlainRouting e={e} routing={e.routing} device={device ?? 'Output'} />)}
-      </Crash>
-    </main>
+      </Crash>}
+    </main></MidiContext.Provider>
+    {e.midi.assigning && <MidiBar m={e.midi} />}
     {tour && <Crash of="tour"><Tour e={e} onEnd={() => setTour(false)} /></Crash>}
   </>)
 }

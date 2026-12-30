@@ -50,6 +50,24 @@ test('pictures of a source with ten channels', async ({ page }) => {
   } finally { await s.close() }
 })
 
+test('picture of faders assigned to a MIDI device', async ({ page }) => {
+  const s = await stage(page), link = (target: string, label: string, number: number) => ({ target, label, device: 'Desk faders', deviceId: 'desk', channel: 1, number, kind: 'cc' })
+  try {
+    s.midi('+ desk|Desk faders'); await s.send('/api/midi', { links: [link('app:com.spotify.client', 'Spotify', 1), link('app:org.mozilla.firefox', 'Firefox', 2), link('tab:firefox:concert.example', 'concert.example in Firefox', 3), link('app:us.zoom.xos', 'Zoom', 5)] })
+    await page.goto(s.base); await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Assign faders' }).click(); await s.view('Apps'); await page.getByRole('button', { name: 'Assign Games' }).click()
+    await page.setViewportSize({ width: 1280, height: 700 }); await page.mouse.move(2, 2); await page.waitForTimeout(700); await page.screenshot({ path: `${IMAGES}/midi.png` })
+  } finally { await s.close() }
+})
+
+test('picture of the panel in the menu bar', async ({ page }) => {
+  const s = await stage(page)
+  try {
+    await page.setViewportSize({ width: 380, height: 900 }); await page.goto(`${s.base}/?menu`); await page.getByLabel('Spotify volume').waitFor(); await page.waitForTimeout(1200)
+    const height = await page.locator('.menu').evaluate((m) => Math.ceil(m.getBoundingClientRect().height))
+    await page.setViewportSize({ width: 380, height }); await page.waitForTimeout(400); await page.screenshot({ path: `${IMAGES}/menu.png` })
+  } finally { await s.close() }
+})
+
 test.describe('demo', () => {
   test.use({ viewport: { width: 1240, height: 820 }, deviceScaleFactor: 1 })
   test('demo', async ({ page }) => {

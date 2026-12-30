@@ -76,6 +76,21 @@ test.describe('Routing', () => {
     await field.hover(); await page.mouse.down(); expect(await may()).toBe(true); await page.mouse.up()                    // what is typed can be marked
   })
 
+  test('what is dragged does not jump if something above it goes away or appears', async ({ page }) => {
+    // As the setup guide does, when the engine does not answer for a moment.
+    const above = (h: number) => page.evaluate((h) => { let d = document.getElementById('above'); if (!d) { d = document.createElement('div'); d.id = 'above'; document.querySelector('main')!.prepend(d) } d.style.height = `${h}px` }, h)
+    await openRouting(page, []); await above(200)
+    const drag = async (knob: ReturnType<Page['locator']>, read: () => Promise<string>) => {
+      const b = (await knob.boundingBox())!, x = b.x + b.width / 2, y = b.y + b.height / 2, seen: string[] = []
+      await page.mouse.move(x, y); await page.mouse.down()
+      for (const h of [200, 0, 400]) { await above(h); await page.mouse.move(x, y + 29); await page.mouse.move(x, y + 30); seen.push(await read()) }
+      await page.mouse.up(); await above(200); expect(new Set(seen).size, seen.join(', ')).toBe(1)
+    }
+    await drag(page.getByRole('slider', { name: 'Source 1 volume' }), () => page.getByRole('textbox', { name: 'Source 1 volume in dB' }).inputValue())
+    await page.getByRole('navigation', { name: 'View' }).getByRole('button', { name: 'EQ', exact: true }).click(); await page.getByRole('button', { name: 'Add band' }).first().click(); await above(200)
+    const point = page.locator('.plot [data-band]').first(); await drag(point, async () => (await point.getAttribute('aria-valuetext'))!)
+  })
+
   test('faders, dB fields and phase', async ({ page }) => {
     const posted: any[] = []
     await openRouting(page, posted)

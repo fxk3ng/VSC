@@ -15,7 +15,7 @@ export const LISTEN: [Listening, string, React.ReactNode, string][] = [
 // channels. With `recall` another device brings back its own EQ; otherwise the
 // EQ goes along. `brief` leaves the channels out if there is nothing to choose. More
 // than two loudspeakers use all channels, each as set in the view Loudspeakers.
-export default function OutputOf({ e, mode, recall, brief }: { e: Engine; mode: Listening; recall?: boolean; brief?: boolean }) {
+export default function OutputOf({ e, mode, recall, brief }: { e: Pick<Engine, 'listening' | 'output' | 'devices' | 'switching'> & { listen: (mode: Listening, to: { device?: string; channel?: number; recall?: boolean }) => unknown }; mode: Listening; recall?: boolean; brief?: boolean }) {
   const what = LISTEN.find(([m]) => m === mode)![3], k = e.listening[mode], channel = k.channel ?? 0
   const uid = k.device || (e.listening.now === mode ? e.output : '')
   const d = e.devices.find((x) => x.uid === uid), count = d?.channels ?? 0

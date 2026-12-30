@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState } from 'react'
+import { PHONE, TOUCH } from './phone'
 import { Btn } from './ui'
 
 // The size of the whole interface. Each browser and the app window remember their
@@ -14,6 +15,7 @@ const root = document.documentElement
 const layout = () => {
   const w = window.innerWidth / (percent / 100)
   root.toggleAttribute('data-narrow', w <= 900); root.toggleAttribute('data-wide', w >= 1460)
+  root.toggleAttribute('data-phone', TOUCH && w <= PHONE)
 }
 const apply = () => {
   root.style.setProperty('zoom', String(percent / 100))
@@ -29,6 +31,7 @@ export default function Zoom() {
     if (value === percent) return
     percent = value
     apply()
+    window.dispatchEvent(new Event('resize'))
     try { localStorage.setItem(KEY, String(value)) } catch { /* 100 % again next time */ }
   }, [value])
   const step = (d: 1 | -1) => setValue((v) => STEPS[STEPS.indexOf(v) + d] ?? v)

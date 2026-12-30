@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Collects the licence texts of everything inside the app into one file, which
 # the app shows under Settings > Licences. Run it after changing a dependency.
+# The same for the Android app.
 # usage: collect_licenses.sh [engine build folder]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -49,5 +50,30 @@ part "cpp-httplib" "$DEPS/httplib-src/LICENSE"
 part "React, React DOM, Scheduler" "$N/react/LICENSE"
 part "Barlow Semi Condensed (font)" "$N/@fontsource/barlow-semi-condensed/LICENSE"
 part "AutoEq (headphone corrections, github.com/jaakkopasanen/AutoEq). The measurements come from the people and sites named next to each headphone." scripts/licenses/AutoEq.txt
-} > "$OUT"
+} > "$OUT.new"; mv "$OUT.new" "$OUT"
+echo "$OUT: $(wc -l < "$OUT") lines"
+
+OUT=android/app/src/main/assets/licenses.txt; mkdir -p "$(dirname "$OUT")"
+{
+cat <<'T'
+VSC Remote, for Android
+Copyright (C) 2026 Felix Knauff
+
+VSC Remote is free software: you can redistribute and/or modify it under the
+terms of the GNU Affero General Public License, version 3 or later. It comes
+WITHOUT ANY WARRANTY. The source code is at https://github.com/fxk3ng/VSC, in
+the folder android, and part of every release (VSC-<version>-source.tar.gz).
+
+It contains AndroidX and Jetpack Compose, Copyright The Android Open Source
+Project; Kotlin, kotlinx.coroutines and kotlinx.serialization, Copyright
+JetBrains s.r.o. and contributors; ZXing, Copyright ZXing authors; and the
+annotations of JSpecify, Copyright The JSpecify Authors. All of them are used
+under the Apache License, version 2.0.
+
+This file contains the licence of VSC first, then those of the parts.
+T
+part "VSC Remote: GNU Affero General Public License, version 3" LICENSE
+part "AndroidX, Jetpack Compose, Kotlin, ZXing, JSpecify: Apache License, version 2.0" scripts/licenses/Apache-2.0.txt
+part "Barlow Semi Condensed (font)" "$N/@fontsource/barlow-semi-condensed/LICENSE"
+} > "$OUT.new"; mv "$OUT.new" "$OUT"
 echo "$OUT: $(wc -l < "$OUT") lines"

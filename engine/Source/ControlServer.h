@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -16,6 +17,8 @@
 #include "ConfigStore.h"
 #include "Formats.h"
 #include "MeasurementStore.h"
+#include "MidiDevices.h"
+#include "MidiLogic.h"
 
 namespace httplib { class Server; }
 
@@ -36,9 +39,10 @@ public:
     int getPort() const { return port; }
     bool isRemoteEnabled() const { return remoteAccess; }
     bool isListening() const { return listening.load(); }
-    void retryIfNotListening();                // message thread; at most every 3 s
+    void everySecond();                        // message thread
     juce::String getLocalUrl() const { return "http://localhost:" + juce::String (port); }
-    std::function<void (bool show)> onWindow;  // else quit. Asked for on this computer; on a thread of the server
+    // What a page on this computer wants of the window or the panel (see /api/window); on a thread of the server.
+    std::function<void (const juce::String& what, int height, bool more)> onWindow;
 
 private:
     bool buildAndListen();                 // (re)create the server, register routes, bind on the current address
@@ -54,6 +58,7 @@ private:
     void addSpeakerRoutes();
     void addSourceRoutes();
     void addMeasureRoutes();
+    void addMidiRoutes();
     void addSyncRoutes();
     juce::String changesJson();            // a mark for each part of the settings: what differs has changed
     void countChange (const std::string& path);
@@ -175,6 +180,38 @@ private:
     // Counted, because what they are about is in files or takes long to compare. See ControlSync.cpp.
     int pairings = 0;                          // guarded by stateMtx
     std::atomic<int> planChanges { 0 }, sceneChanges { 0 }, presetChanges { 0 }, measurementChanges { 0 };
+
+    //--------------------------------------------------------------------------
+    // Faders moved by a MIDI device; see ControlMidi.cpp. Guarded by stateMtx.
+    struct Fader { double at; double most = 1.0; };                     // where it stands, 0 to 1, and how far up it goes
+    struct MidiLink
+    {
+        juce::String target, label;                                     // which fader, and its name for people
+        MidiDevices::Device device;
+        std::string openId;                                             // the device as it is plugged in now. Empty: it is not
+        midi::Control control;
+        midi::Reader reader;
+        midi::Pickup pickup;
+        double movedAt = -10.0;                                         // meterClock
+    };
+    std::vector<MidiLink> midiLinks;
+    bool midiJumps = false;                                             // the fader goes to where the control is, at once
+    juce::String learning, learningLabel;                               // the fader that gets the control that is moved next
+    midi::Learner learner;
+    juce::String movedFader;                                            // the last one, and when
+    double movedAt = -10.0, midiWantedUntil = -10.0;
+    std::optional<Fader> readFader (const juce::String&);
+    void moveFader (const juce::String&, double at);
+    EqRack& rackOf (const juce::String& where);
+    void startMidi();
+    void restMidi();
+    void takeMidi (const std::vector<MidiDevices::Message>&);
+    void findMidiDevices();
+    static juce::var linkToVar (const MidiLink&);
+    void linksFromVar (const juce::var&);
+    juce::var midiToVar();
+    void saveMidi();
+    MidiDevices midiDevices;
 
     std::mutex saveMtx;                        // delayed saving
     std::condition_variable saveCv;

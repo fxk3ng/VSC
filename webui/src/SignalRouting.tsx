@@ -67,7 +67,7 @@ export default function UpmixRouting({ e, routing, device }: { e: Engine; routin
     </div>
     {error && <div className="note" role="alert">{error} <Btn look="small" onClick={e.setup.clearError}>OK</Btn></div>}
     {tab === 'out'
-      ? <RoutingView key="signals" config={signals} onChange={onSignals} side="out" sourceTitle={upmix ? 'Signals of the upmix' : 'A signal for each loudspeaker'} destTitle={device} sources={names} outputs={u.outs.map((o) => outName(o.channel))} lines={lines.out}
+      ? <RoutingView key="signals" config={signals} onChange={onSignals} side="out" sourceTitle={upmix ? 'Signals of the upmix' : 'A signal for each loudspeaker'} destTitle={device} sources={names} speakers={roles} outputs={u.outs.map((o) => outName(o.channel))} lines={lines.out}
         solo={{ now: u.solo ? roles.indexOf(u.solo) : -1, pick: (i) => change({ solo: u.solo === roles[i] ? null : roles[i] }) }} hint={u.outputs > u.outs.length ? 'Channels above these can be chosen in Loudspeakers.' : undefined} />
       : <RoutingView key="front" config={front} onChange={onFront} side="out" sourceTitle="VSC channels, filled by your apps" destTitle={upmix && !said ? 'Upmix' : 'Signals'} fixed={fixed} outputs={names} lines={lines.in} strips={false}
         sources={said ? carries(src!) : undefined} levels={said ? src!.mix.map((r) => at.map((i) => r[i])) : undefined} roles={said ? { now: src!.channels, all: ROLES, pick: (index, role) => e.source.change({ channel: { index, role } }) } : undefined}

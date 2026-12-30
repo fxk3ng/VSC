@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { get, Later, post, QUICKLY } from './api'
 import { keep, usePoll } from './usePoll'
 import type { Own as Sent } from './sync'
@@ -40,6 +40,7 @@ const settled = (own: Own, reported: (readonly [string, number])[], moved: Own, 
   return next
 }
 const FOLDED = 'vsc.tabsCollapsed'
+const folded = (): Record<string, boolean> => { try { return JSON.parse(localStorage.getItem(FOLDED) || '{}') } catch { return {} } }
 
 export function useApps(visible: boolean, report: (x: unknown) => void, own: Sent) {
   const [appMixer, setAppMixer] = useState<Mixer>({ available: false, accessibility: false, apps: [], loaded: false })
@@ -56,11 +57,15 @@ export function useApps(visible: boolean, report: (x: unknown) => void, own: Sen
   const failed = (d: { error?: string }) => { if (d.error) report(d.error) }
 
   // Rows that are folded away, also after a reload.
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
-    try { return JSON.parse(localStorage.getItem(FOLDED) || '{}') } catch { return {} }
-  })
+  const [collapsed, setCollapsed] = useState(folded)
+  // The window and the panel of the menu bar are two pages: what is folded in one is in the other.
+  useEffect(() => {
+    const look = () => { if (!document.hidden) setCollapsed((c) => { const now = folded(); return JSON.stringify(now) === JSON.stringify(c) ? c : now }) }
+    addEventListener('storage', look); document.addEventListener('visibilitychange', look)
+    return () => { removeEventListener('storage', look); document.removeEventListener('visibilitychange', look) }
+  }, [])
   const toggleCollapsed = (row: string) => {
-    const next = { ...collapsed, [row]: !collapsed[row] }
+    const next = { ...folded(), [row]: !collapsed[row] }
     setCollapsed(next)
     try { localStorage.setItem(FOLDED, JSON.stringify(next)) } catch { /* open again next time */ }
   }

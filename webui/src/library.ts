@@ -1,3 +1,4 @@
+import { TAIL } from './labels'
 import { useEffect, useRef, useState } from 'react'
 import type { Shot, Target } from './measure'
 import { FAILED, NO_ANSWER } from './api'
@@ -207,14 +208,9 @@ export function useLibrary() {
 }
 export type Library = ReturnType<typeof useLibrary>
 
-// What plays is known by its name: "<measurement>, <curve or room> · measured (3 positions)".
-// While comparing without a correction it is one of these. A change by hand is noted at the end.
-export const NONE = 'No correction', NO_ROOM = 'No room correction', CHANGED = ' · changed'
 // The position in the middle comes first: where the head usually is.
 export const centreOf = (places: string[]) => [...places].sort((a, b) => { const r = (p: string) => Math.hypot(...p.split(',').map(Number)); return r(a) - r(b) })[0]
 
-export const baseOf = (label: string) => (label.endsWith(CHANGED) ? label.slice(0, -CHANGED.length) : label)
-export const TAIL = / · measured \(\d+ positions?\)$/
 export function measuredWith(label: string, items: Item[]): { item: Item; part: string } | null {
   if (!TAIL.test(label)) return null
   const item = items.filter((i) => label.startsWith(`${i.name}, `)).sort((a, b) => b.name.length - a.name.length)[0]
@@ -222,3 +218,4 @@ export function measuredWith(label: string, items: Item[]): { item: Item; part: 
 }
 export const positions = (n: number) => `${n} position${n === 1 ? '' : 's'}`
 export const when = (date: string) => { const d = new Date(date); return Number.isNaN(+d) ? '' : d.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) }
+export * from './labels'

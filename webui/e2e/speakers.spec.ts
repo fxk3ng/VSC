@@ -146,8 +146,8 @@ test('every format can be chosen, and the drawing shows its loudspeakers', async
   await page.getByRole('button', { name: 'Subwoofer', exact: true }).first().click()
   for (const [name, n] of [['3.1', 4], ['4.1', 5], ['5.1', 6], ['7.1', 8], ['5.1.4', 10], ['7.1.2', 10], ['7.1.4', 12], ['9.1.4', 14], ['5.1.2', 8]] as const) { await layout(page, name).click(); await expect(around(page).getByRole('button')).toHaveCount(n); await expect(layout(page, name)).toHaveAttribute('aria-pressed', 'true') }
   expect(e.state()).toMatchObject({ layout: '5+2', sub: true }); await layout(page, '9.1.6').click(); await expect(around(page).getByRole('button')).toHaveCount(16)
-  const boxes = await Promise.all((await around(page).getByRole('button').all()).map((b) => b.boundingBox()))
-  for (const a of boxes) for (const b of boxes) if (a !== b) expect(a!.x + a!.width <= b!.x || b!.x + b!.width <= a!.x || a!.y + a!.height <= b!.y || b!.y + b!.height <= a!.y).toBe(true)
+  // All at the same moment: the answer of the engine can bring a line of text above them.
+  await expect.poll(() => around(page).getByRole('button').evaluateAll((all) => { const boxes = all.map((b) => b.getBoundingClientRect()); return boxes.some((a) => boxes.some((b) => a !== b && a.x < b.right && b.x < a.right && a.y < b.bottom && b.y < a.bottom)) })).toBe(false)
 })
 
 test('one loudspeaker: channel, level, distance, solo and noise', async ({ page }) => {

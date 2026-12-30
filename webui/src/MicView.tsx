@@ -1,3 +1,4 @@
+import { MicField } from './DeviceFields'
 import { useState } from 'react'
 import { Card, Chain } from './Chain'
 import Editor from './Editor'
@@ -10,11 +11,7 @@ import { UNDO_KEY } from './system'
 
 export function MicOf({ e }: { e: Engine }) {
   return (<>
-    <select className="field" aria-label="Microphone" value={e.inputUid} disabled={e.inputSwitching} onChange={(x) => e.selectInput(x.target.value)} style={{ width: 320 }}
-      title="This input goes through the microphone EQ into VSC, for recording">
-      <option value="">Off</option>
-      {e.inputDevices.map((d) => <option key={d.uid} value={d.uid}>{d.name}, {d.inputChannels} channel{d.inputChannels > 1 ? 's' : ''}</option>)}
-    </select>
+    <MicField {...e} />
     <span className="dim" role="status">{e.inputSwitching ? 'Switching…' : e.inputUid && !e.mic.on ? 'Goes into VSC for recording. You do not hear it.' : ''}</span>
   </>)
 }

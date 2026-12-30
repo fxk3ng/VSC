@@ -2,15 +2,19 @@ import { memo, useEffect, useRef, useState } from 'react'
 import { gainToPos, posToGain } from './RoutingView'
 import { Glide } from './meters'
 import BrowserPlugin from './BrowserPlugin'
-import { Btn, Check, ConfirmBtn, DbInput, Icon, NumField } from './ui'
-import { AppEntry, BrowserTab, Engine, Role, levels, tabKey } from './useEngine'
+import { Btn, Check, ConfirmBtn, DbInput, Icon, NumField, Range } from './ui'
+import { AppEntry, Browser, BrowserTab, Engine, Role, levels, tabKey } from './useEngine'
 import { useStable } from './usePoll'
 import { isLinux } from './system'
+import { MidiSpot } from './midi'
 
 // Which app row a browser extension's tabs belong under. Keys are what the
 // extensions report; values are matched against the app's localised name.
 const BROWSER_APP: Record<string, string[]> = { firefox: ['firefox'], chrome: ['google chrome'], chromium: ['chromium'], brave: ['brave'], edge: ['microsoft edge'], vivaldi: ['vivaldi'], opera: ['opera'] }
 const isBrowser = (key: string, app: string) => (BROWSER_APP[key] ?? []).some((n) => app.toLowerCase().includes(n))
+
+// A tab has another number every time, so a MIDI control belongs to the website.
+const siteOf = (url: string) => { try { return new URL(url).hostname } catch { return '' } }
 
 // Runs `draw` with the level now and after every poll, outside React. null: unknown.
 function useLevel(id: string, draw: (v: number | null) => void) {
@@ -25,7 +29,7 @@ function useLevel(id: string, draw: (v: number | null) => void) {
 
 // Level bar and fader share one scale. The colours stay in place; a dark cover
 // moves over them, so amber and red always mean the same level.
-const Bar = memo(function Bar({ id, of }: { id: string; of: 'app' | 'tab' }) {
+export const Bar = memo(function Bar({ id, of }: { id: string; of: 'app' | 'tab' }) {
   const cover = useRef<HTMLElement>(null)
   const glide = useRef<Glide>()
   glide.current ??= new Glide((frac) => { if (cover.current) cover.current.style.transform = `scaleX(${(1 - frac).toFixed(4)})` })
@@ -50,9 +54,9 @@ const Level = memo(function Level({ id }: { id: string }) {
   return <span className="level" ref={text} title="Level right now, after the volume (dBFS)">silent</span>
 })
 
-const Fader = (p: { gain: number; label: string; title: string; max?: number; onGain: (g: number) => void }) => (<>
+export const Fader = (p: { midi?: [string, string]; gain: number; label: string; title: string; max?: number; onGain: (g: number) => void }) => (<>
   <span className="unity" aria-hidden="true" />
-  <input type="range" className="fader" min={0} max={1} step={0.001} value={gainToPos(p.gain)} aria-label={p.label} title={p.title}
+  <Range className="fader" min={0} max={1} step={0.001} value={gainToPos(p.gain)} aria-label={p.label} title={p.title}
     aria-valuetext={p.gain <= 0.0001 ? 'muted' : `${(20 * Math.log10(p.gain)).toFixed(1)} dB`}
     onChange={(e) => p.onGain(Math.min(posToGain(+e.target.value), p.max ?? Infinity))}
     // The step of 0.001 is made for dragging; by key it would take forever.
@@ -65,6 +69,7 @@ const Fader = (p: { gain: number; label: string; title: string; max?: number; on
       p.onGain(next <= -70 ? 0 : Math.min(Math.pow(10, Math.min(6, next) / 20), p.max ?? Infinity))
     }}
     onDoubleClick={() => p.onGain(1)} />
+  {p.midi && <MidiSpot target={p.midi[0]} label={p.midi[1]} />}
 </>)
 
 // Title, artist and only the format details the source really reports.
@@ -113,7 +118,7 @@ const AppRow = memo(function AppRow({ a, gain, count, folded, role, onRole, onFo
         : <div className="who">{who}</div>}
       <div className="track">
         <Bar id={`${a.id}`} of="app" />
-        <Fader gain={gain} label={`${a.name} volume`} title="Volume. Double-click for 0 dB" onGain={(g) => onGain(a.id, g)} />
+        <Fader midi={[`app:${a.bundleId || a.name}`, a.name]} gain={gain} label={`${a.name} volume`} title="Volume. Double-click for 0 dB" onGain={(g) => onGain(a.id, g)} />
       </div>
       <Level id={`${a.id}`} />
       <DbInput gain={gain} onCommit={(g) => onGain(a.id, g)} title={`Volume of ${a.name} in dB`} />
@@ -133,7 +138,7 @@ const TabRow = memo(function TabRow({ t, browser, vol, browserRole, onRole, onVo
   onRole: (browser: string, id: number, r: Role, browserRole: Role) => void
   onVolume: (browser: string, id: number, v: number) => void; onCommand: (browser: string, id: number, cmd: 'playpause' | 'mute' | 'activate', v?: number) => void
 }) {
-  const name = t.title || t.url
+  const name = t.title || t.url, site = siteOf(t.url)
   return (<>
     <div className="app sub" data-browser={browser} data-tab={t.id}>
       <div className="who">
@@ -143,7 +148,7 @@ const TabRow = memo(function TabRow({ t, browser, vol, browserRole, onRole, onVo
       </div>
       <div className="track">
         <Bar id={`${browser}:${t.id}`} of="tab" />
-        <Fader gain={vol} max={1} label={`${name} volume`} title="Tab volume. Browsers cannot go above 0 dB. Double-click to reset" onGain={(g) => onVolume(browser, t.id, g)} />
+        <Fader midi={site ? [`tab:${browser}:${site}`, `${site.replace(/^www\./, '')} in ${browser[0].toUpperCase()}${browser.slice(1)}`] : undefined} gain={vol} max={1} label={`${name} volume`} title="Tab volume. Browsers cannot go above 0 dB. Double-click to reset" onGain={(g) => onVolume(browser, t.id, g)} />
       </div>
       <Level id={`${browser}:${t.id}`} />
       <DbInput gain={vol} max={1} onCommit={(g) => onVolume(browser, t.id, g)} title={`Tab volume in dB: ${name}`} />
@@ -157,6 +162,8 @@ const TabRow = memo(function TabRow({ t, browser, vol, browserRole, onRole, onVo
   </>)
 })
 
+export const tabCount = (tabs: unknown[]) => `${tabs.length} tab${tabs.length > 1 ? 's' : ''}`
+
 // Rows keep their place: new ones come last, and none leaves while the pointer is on the list.
 function useRows(all: string[], shown: (k: string) => boolean, hold: boolean) {
   const rows = useRef<string[]>([]), there = new Set(all)
@@ -165,17 +172,26 @@ function useRows(all: string[], shown: (k: string) => boolean, hold: boolean) {
   return rows.current
 }
 
+// The apps, each with its tabs. Only what plays, or did in the last minutes; with `silent` also the
+// rest, and `quiet` is how many those are. hold: nothing leaves now.
+export function useAppList(apps: AppEntry[], browsers: Browser[], silent: boolean, hold: boolean) {
+  const own = (a: AppEntry) => browsers.find((b) => isBrowser(b.browser, a.name) && b.tabs.length > 0)
+  const plays = new Set([...apps.filter((a) => a.inUse !== false || own(a)?.tabs.some((t) => t.inUse !== false)).map((a) => `${a.id}`),
+    ...browsers.flatMap((b) => b.tabs.filter((t) => t.inUse !== false).map((t) => tabKey(b.browser, t.id)))])
+  const every = [...apps.map((a) => `${a.id}`), ...browsers.flatMap((b) => (apps.some((a) => own(a) === b) ? b.tabs.map((t) => tabKey(b.browser, t.id)) : []))]
+  const rows = useRows(every, (k) => silent || plays.has(k), hold && !silent)
+  const list = rows.flatMap((k) => {
+    const a = apps.find((x) => `${x.id}` === k), b = a && own(a)
+    return a ? [{ a, b, tabs: b ? rows.flatMap((r) => b.tabs.filter((t) => tabKey(b.browser, t.id) === r)) : [] }] : []
+  })
+  const foldKey = (a: AppEntry) => own(a)?.browser || `app:${a.id}`
+  return { list, foldKey, quiet: every.filter((k) => !plays.has(k)).length }
+}
+
 export default function AppsView({ e }: { e: Engine }) {
   const { apps, available, loaded, accessibility } = e.appMixer
   const [silent, setSilent] = useState(false), [over, setOver] = useState(false)
-  const own = (a: AppEntry) => e.tabs.find((b) => isBrowser(b.browser, a.name) && b.tabs.length > 0)
-  const foldKey = (a: AppEntry) => own(a)?.browser || `app:${a.id}`
-  // Only what plays, or did in the last minutes. The rest can be shown, too.
-  const plays = new Set([...apps.filter((a) => a.inUse !== false || own(a)?.tabs.some((t) => t.inUse !== false)).map((a) => `${a.id}`),
-    ...e.tabs.flatMap((b) => b.tabs.filter((t) => t.inUse !== false).map((t) => `${b.browser}:${t.id}`))])
-  const every = [...apps.map((a) => `${a.id}`), ...e.tabs.flatMap((b) => (apps.some((a) => own(a) === b) ? b.tabs.map((t) => `${b.browser}:${t.id}`) : []))]
-  const rows = useRows(every, (k) => silent || plays.has(k), over && !silent)
-  const quiet = every.filter((k) => !plays.has(k)).length
+  const { list, foldKey, quiet } = useAppList(apps, e.tabs, silent, over)
   const onFold = useStable((id: number) => { const a = apps.find((x) => x.id === id); if (a) e.toggleCollapsed(foldKey(a)) })
   const onGain = useStable(e.setAppGain), onMute = useStable(e.muteApp), onTransport = useStable(e.appTransport)
   const onVolume = useStable(e.setTabVolume), onCommand = useStable(e.tabCommand)
@@ -202,15 +218,14 @@ export default function AppsView({ e }: { e: Engine }) {
       <Check on={e.ducking.enabled} onChange={(on) => e.saveDucking({ ...e.ducking, enabled: on })} title="While an app or tab marked Master plays, everything marked Slave gets quieter">Ducking</Check>
       {e.ducking.enabled && <label className="gain">by<NumField label="Ducking in dB" value={Math.round(e.ducking.db)} min={3} max={60} step={1} digits={0} onChange={(v) => e.saveDucking({ ...e.ducking, db: v })} />dB</label>}
     </div>
-    {!rows.length && <p className="empty">No app is playing audio right now. Start something and it appears here.</p>}
-    <div className={`rows ${e.ducking.enabled ? '' : 'no-duck'}`} hidden={!rows.length} onPointerEnter={() => setOver(true)} onPointerLeave={() => setOver(false)}>
+    {!list.length && <p className="empty">No app is playing audio right now. Start something and it appears here.</p>}
+    <div className={`rows ${e.ducking.enabled ? '' : 'no-duck'}`} hidden={!list.length} onPointerEnter={() => setOver(true)} onPointerLeave={() => setOver(false)}>
       <div className="titles" aria-hidden="true"><span>App</span><span>Level and volume, the line marks 0 dB</span><span style={{ textAlign: 'right' }}>Level</span><span>Volume</span><span>Ducking</span><span /></div>
-      {rows.map((k) => apps.find((a) => `${a.id}` === k)).map((a) => {
-        if (!a) return null
-        const b = own(a), tabs = b ? rows.map((k) => b.tabs.find((t) => `${b.browser}:${t.id}` === k)).filter((t) => !!t) : [], np = e.nowPlaying.find((n) => n.id === a.id), folded = !!e.collapsed[foldKey(a)]
+      {list.map(({ a, b, tabs }) => {
+        const np = e.nowPlaying.find((n) => n.id === a.id), folded = !!e.collapsed[foldKey(a)]
         return (
           <div key={a.id}>
-            <AppRow a={a} gain={e.gainOverrides[a.id] ?? a.gain} count={tabs.length ? `${tabs.length} tab${tabs.length > 1 ? 's' : ''}` : np ? '♪' : ''} folded={folded} role={e.appRole(a.bundleId)} onRole={onRole}
+            <AppRow a={a} gain={e.gainOverrides[a.id] ?? a.gain} count={tabs.length ? tabCount(tabs) : np ? '♪' : ''} folded={folded} role={e.appRole(a.bundleId)} onRole={onRole}
               onFold={onFold} onGain={onGain} onMute={onMute} onTransport={onTransport} />
             {!folded && np && <TrackInfo {...np} />}
             {!folded && b && tabs.map((t) => <TabRow key={t.id} t={t} browser={b.browser} vol={e.tabVolOverrides[tabKey(b.browser, t.id)] ?? t.volume} browserRole={b.roles ?? b.current ? e.appRole(a.bundleId) : null} onRole={onTabRole} onVolume={onVolume} onCommand={onCommand} />)}

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { inWindow, isLinux } from './system'
 import { Btn } from './ui'
 import type { Engine } from './useEngine'
 
@@ -37,7 +38,7 @@ export function stepsFor(e: Engine): Step[] {
     { id: 'mic', at: 'main .chain', go: (x) => x.setView('mic'), title: 'Your voice, too', text: 'EQ and plugin for your microphone. Other apps record it from the VSC sound device.' },
     { id: 'monitor', at: '[aria-label="Monitor"]', title: 'Always at hand', text: 'Both channels as one, 20 dB quieter, or silent.',
       task: 'Click Dim.', did: (x, was) => x.monitor.dim !== was.monitor.dim, nice: 'It goes back by itself.', back: (x, was) => { if (x.monitor.dim !== was.monitor.dim) x.setMonitorFlag({ dim: was.monitor.dim }) } },
-    { id: 'settings', at: '.bar [aria-expanded]', title: 'Everything else', text: 'Devices, the browser plugin, control from your phone. This tour is there again, under About.' },
+    { id: 'settings', at: '.bar [aria-expanded]', title: 'Everything else', text: `Devices, the browser plugin, control from your phone. This tour is there again, under About.${inWindow && !isLinux(e.remote.platform) ? ' You can close the window: VSC goes on, and its icon in the menu bar has the volumes.' : ''}` },
   ]
   return all.filter((s): s is Step => !!s)
 }

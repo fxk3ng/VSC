@@ -15,6 +15,7 @@
 #include "../Source/Upmix.h"
 #include "../Source/Formats.h"
 #include "../Source/SourceMix.h"
+#include "../Source/MidiLogic.h"
 #include <chrono>
 #include <complex>
 #include <cstdio>
@@ -1036,11 +1037,84 @@ namespace
         const double load = 100 * std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count() / (4000 * 256 / 48000.0);
         std::printf ("info  EQ load, 8 channels, 42 bands (%% of one core)                    %9.3f\n", load);
     }
+
+    // Which control was moved, and when a fader follows it. What the devices send is made up, as their manuals describe it.
+    void midiFaders()
+    {
+        using namespace midi;
+        using Kind = Control::Kind; using Turns = Control::Turns;
+        struct Sent { int status, a, b; double gap = 0.01; };
+        auto learnt = [] (const std::vector<Sent>& all, Learner::Hint* hint = nullptr, double wait = 1.0) -> std::optional<Control>
+        {
+            Learner l; double t = 100.0;
+            for (auto& m : all) { t += m.gap; if (const auto f = l.take (3, m.status, m.a, m.b, t)) return f->control; }
+            if (hint != nullptr) *hint = l.hint (t + wait);
+            return {};
+        };
+        auto sweep = [] (int status, int a, int from, int to, int step) { std::vector<Sent> v; for (int x = from; step > 0 ? x <= to : x >= to; x += step) v.push_back ({ status, a, x }); return v; };
+        auto is = [] (const std::optional<Control>& c, int channel, int number, Kind k, Turns t = Turns::no) { return c && c->channel == channel && c->number == number && c->kind == k && c->turns == t; };
+
+        check (is (learnt (sweep (0xb0, 7, 0, 127, 1)), 1, 7, Kind::cc), "MIDI: a fader from the bottom", 0);
+        check (is (learnt (sweep (0xb2, 74, 100, 20, -3)), 3, 74, Kind::cc), "MIDI: a knob down, on channel 3", 0);
+        check (is (learnt (sweep (0xb0, 40, 60, 100, 1)), 1, 40, Kind::cc), "MIDI: a fader among the numbers for fine parts", 0);
+        check (is (learnt (sweep (0xe4, 0, 10, 60, 2)), 5, 0, Kind::bend), "MIDI: a motor fader sends pitch bend", 0);
+        std::vector<Sent> fine, coarseLate;
+        for (int x = 4000; x < 9000; x += 37) { fine.push_back ({ 0xb0, 3, x >> 7 }); fine.push_back ({ 0xb0, 35, x & 127, 0.001 }); }
+        check (is (learnt (fine), 1, 3, Kind::cc14), "MIDI: fourteen bits in two messages", 0);
+        for (int x = 4000, was = -1; x < 9000; x += 5) { if (x >> 7 != was) coarseLate.push_back ({ 0xb0, 3, was = x >> 7 }); coarseLate.push_back ({ 0xb0, 35, x & 127, 0.001 }); }
+        check (is (learnt (coarseLate), 1, 3, Kind::cc14), "MIDI: also when the coarse part is only sent when it changes", 0);
+        std::vector<Sent> twice; for (int x = 0; x < 60; ++x) { twice.push_back ({ 0xb0, 9, x }); twice.push_back ({ 0xb0, 9, x }); }
+        check (is (learnt (twice), 1, 9, Kind::cc), "MIDI: a fader that says everything twice", 0);
+
+        auto turned = [] (std::vector<int> v) { std::vector<Sent> s; for (int i = 0; i < 4; ++i) for (int x : v) s.push_back ({ 0xb0, 16, x, 0.03 }); return s; };
+        check (is (learnt (turned ({ 1, 1, 1 })), 1, 16, Kind::cc, Turns::signs), "MIDI: an endless knob, 1", 0);
+        check (is (learnt (turned ({ 127, 127, 126 })), 1, 16, Kind::cc, Turns::signs), "MIDI: an endless knob, 127", 0);
+        check (is (learnt (turned ({ 1, 1, 1, 65, 65, 65 })), 1, 16, Kind::cc, Turns::signs), "MIDI: an endless knob, 1 and 65", 0);
+        check (is (learnt (turned ({ 65, 65, 65, 63, 63, 63 })), 1, 16, Kind::cc, Turns::offset), "MIDI: an endless knob, 65 and 63", 0);
+        Learner::Hint hint {};
+        check (! learnt (turned ({ 65, 65, 65 }), &hint) && hint == Learner::Hint::turnBack, "MIDI: only 65 can mean both ways, so turn it back", (double) hint);
+
+        check (! learnt ({ { 0xb0, 20, 127, 0.4 }, { 0xb0, 20, 0, 0.4 }, { 0xb0, 20, 127, 0.4 }, { 0xb0, 20, 0, 0.4 } }, &hint) && hint == Learner::Hint::button, "MIDI: a button is none, and it is said", (double) hint);
+        check (! learnt ({ { 0x90, 36, 100 } }, &hint, 0.1) && hint == Learner::Hint::none, "MIDI: not at once", (double) hint);
+        check (! learnt ({ { 0x90, 36, 100 }, { 0x90, 36, 0 } }, &hint) && hint == Learner::Hint::button, "MIDI: a key", (double) hint);
+        check (! learnt ({ { 0x90, 104, 127 } }, &hint) && hint == Learner::Hint::none, "MIDI: a finger on a motor fader is no key", (double) hint);
+        std::vector<Sent> worn; for (int i = 0; i < 200; ++i) worn.push_back ({ 0xb0, 22, 64 + i % 3 });
+        check (! learnt (worn), "MIDI: a worn knob that trembles is not taken", 0);
+        auto both = worn; for (auto& m : sweep (0xb0, 7, 10, 80, 2)) { both.push_back (m); both.push_back ({ 0xb0, 22, 64 + m.b % 3 }); }
+        check (is (learnt (both), 1, 7, Kind::cc), "MIDI: but the fader that is moved beside it", 0);
+        check (! learnt (sweep (0xb0, 123, 0, 127, 1)) && ! learnt (sweep (0xb0, 6, 0, 127, 1)) && ! learnt (sweep (0xd0, 90, 0, 0, 1)), "MIDI: nothing that means something else", 0);
+
+        // What it says.
+        Reader r; Control c14 { 1, 3, Kind::cc14 };
+        check (! r.take (c14, 0xb0, 35, 5) && std::fabs (r.take (c14, 0xb0, 3, 127)->value - (127 * 128 + 5) / 16383.0) < 1e-9 && std::fabs (r.take (c14, 0xb0, 35, 127)->value - 1.0) < 1e-9, "MIDI: both parts make one number", 0);
+        check (! r.take (c14, 0xb1, 3, 1) && ! Reader().take ({ 1, 7 }, 0xb0, 8, 1), "MIDI: other channels and numbers are not meant", 0);
+        const Control signs { 1, 16, Kind::cc, Turns::signs }, offset { 1, 16, Kind::cc, Turns::offset };
+        auto stepsOf = [&r] (const Control& c, int b) { return std::lround (r.take (c, 0xb0, 16, b)->value); };
+        const long steps[] = { stepsOf (signs, 3), stepsOf (signs, 125), stepsOf (signs, 66), stepsOf (offset, 66), stepsOf (offset, 61) };
+        check (steps[0] == 3 && steps[1] == -3 && steps[2] == -2 && steps[3] == 2 && steps[4] == -3, "MIDI: steps of endless knobs", 0);
+
+        // The same way as on the screen, there and back, with 0 dB on one of the 128 places.
+        double worst = 0; for (double p = 0.002; p <= 1.0; p += 0.001) worst = std::max (worst, std::fabs (travel::ofGain (travel::toGain (p)) - p));
+        check (worst < 0.0012, "MIDI: a gain and its place on the fader", worst);
+        check (travel::toGain (snapped (95 / 127.0, travel::unity)) == 1.0 && travel::toGain (0) == 0.0 && std::fabs (db (travel::toGain (1)) - 6.0) < 1e-9 && snapped (64 / 127.0, 0.5) == 0.5 && snapped (63 / 127.0, 0.5) == 0.5, "MIDI: 0 dB is one of the places", 95);
+
+        // Picking up.
+        Pickup p;
+        bool early = p.moved (0.1, 0.6, false); for (double x = 0.12; x < 0.58; x += 0.02) early = early || p.moved (x, 0.6, false);
+        check (! early && p.isWaiting (0.6, 1.0), "MIDI: a fader stays until the control is there", 0);
+        check (p.moved (0.7, 0.6, false), "MIDI: and follows from there, also if it came past quickly", 0.7);
+        p.put (0.7); check (p.moved (0.2, 0.7, false) && ! p.isWaiting (0.7, 1.0), "MIDI: then everywhere", 0);
+        p.put (0.2); check (! p.moved (0.25, 0.9, false) && p.isWaiting (0.9, 1.0), "MIDI: until it was moved on the screen", 0);
+        check (Pickup().moved (0.1, 0.9, true), "MIDI: at once, if that is wanted", 0);
+        Pickup knob; double place = 0.3; for (int i = 0; i < 20; ++i) { place = knob.turned (1, place, 1.0); knob.put (place = std::round (place * 48) / 48); }
+        check (std::fabs (place - 0.5) < 0.011, "MIDI: rounding does not stop an endless knob", place);
+        check (std::fabs (knob.turned (-2, 0.9, 1.0) - 0.88) < 1e-9 && knob.turned (50, 0.9, 0.75) == 0.75, "MIDI: it goes on from where the fader is, up to its end", 0);
+    }
 }
 
 int main()
 {
-    eqResponse(); eqClicks(); eqStaleState(); eqLfoStable(); eqTrim(); router(); notANumber(); sharedList(); monitorStage(); outputPatch(); upmixing(); sourceFormats(); sourceLoudness(); upmixOfFormats(); signalPatch(); bassManager(); feedbackGuard(); handover(); appRing(); clockLoop(); blockClock(); cpuLoad();
+    eqResponse(); eqClicks(); eqStaleState(); eqLfoStable(); eqTrim(); router(); notANumber(); sharedList(); monitorStage(); outputPatch(); upmixing(); sourceFormats(); sourceLoudness(); upmixOfFormats(); signalPatch(); bassManager(); feedbackGuard(); handover(); appRing(); clockLoop(); blockClock(); cpuLoad(); midiFaders();
     std::printf ("\n%s (%d failed)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
 }

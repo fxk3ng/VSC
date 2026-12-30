@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.5.0
+
+### New
+- **Close the window, and VSC goes on in the background.** An icon in the menu bar opens a small panel with the volume of every app and browser tab, the master, headphones or loudspeakers, Mono, Dim, EQ, scenes, and a button that opens the window again. On Linux too, where the desktop has a place for such icons.
+- **Hold the Option key while you click that icon**, and the panel also has the output and its channels, the microphone, sample rate and buffer, EQ presets, upmix, ducking, the volumes in numbers and the silent apps. On Linux it is the middle button. The key alone changes between the two while the panel is open.
+- **MIDI**: move any fader of VSC with a fader or knob of a MIDI device. Apps, browser tabs, every fader in Routing, the microphone, the loudspeakers, the upmix, the crossover and the bands of the EQ. In Settings, click **Assign faders**, click a fader, move a control. It works with the window closed, too.
+- A fader does not jump to where the control stands, which could be loud. It waits until the control comes past it, and a small mark shows where that is.
+
+- **VSC Remote for Android**: every app and browser tab as a tile that you swipe sideways for its volume, with its level and play buttons, and the master, Dim and Mute always at the bottom. **Master** and **Slave** are with every app and tab, and ducking with its amount is above them. Headphones or loudspeakers, corrections, presets, upmix and scenes are one tap away, and so are the EQ, Routing and the rest of VSC. The volume keys of the phone move the master, and a tile in the quick settings mutes the computer.
+- VSC in the browser of a phone has a layout of its own: larger things to grab, one EQ band at a time, and wires in Routing that you set with two taps.
+- Settings > Other devices shows a code to scan, so that nobody has to type or send the pairing link.
+
+### Fixed
+- On a touch screen, a tap on a fader made it jump there. Now it moves with the finger from where it is.
+- On a touch screen, the page did not scroll when the finger was on the EQ plot or in Routing.
+- A fader or EQ point that was being dragged could jump, even to the top, if a message above it appeared or went away at that moment.
+- The level of a loudspeaker was sometimes shown with fifteen digits.
+
 ## 1.4.0
 
 ### New
