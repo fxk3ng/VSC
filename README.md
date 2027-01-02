@@ -123,7 +123,7 @@ the playback and one into the recording.
 |---|---|
 | **Mac** | macOS 14.4 or newer. Developed on Apple silicon; the app also contains the Intel version, which nobody has tried yet |
 | **or Linux** | with PipeWire 0.3.65 or newer and WirePlumber, on Intel, AMD or ARM: Ubuntu 24.04, Debian 12, Fedora, and newer ones |
-| **Volume for browser tabs** | the browser plugin that comes with VSC, for Firefox, Chrome, Brave, Edge and other Chromium browsers |
+| **Volume for browser tabs** | the browser plugin: for Firefox [from Mozilla's store](https://addons.mozilla.org/firefox/addon/vsc-tab-control/), for Chrome, Brave, Edge and other Chromium browsers it comes with VSC |
 | **Measuring** | a microphone, best a measurement microphone with its calibration file |
 | **Remote for Android** | Android 8 or newer, in the same network. Any other phone or tablet can use its browser instead |
 | **More than two loudspeakers** | an audio interface with enough outputs |
@@ -177,11 +177,12 @@ It asks for the camera to scan the code, and for nothing else. Without the camer
 
 ## Browser tabs
 
-Click **Install the plugin** in Settings, for a volume for each tab. VSC opens the right page and says what to do there.
+The browser plugin gives you a volume for each tab.
 
-- **Chrome, Brave, Edge and other Chromium browsers:** switch on Developer mode and drag the folder in. The plugin stays
+- **Firefox:** add [VSC Tab Control](https://addons.mozilla.org/firefox/addon/vsc-tab-control/) from Mozilla's store. It stays installed and updates itself.
+  The button in VSC 1.5.0 still shows the old way, which lasts only until you quit Firefox.
+- **Chrome, Brave, Edge and other Chromium browsers:** click **Install the plugin** in Settings. VSC opens the right page. Switch on Developer mode and drag the folder in. The plugin stays
   installed. Leave Developer mode on, or the browser turns it off.
-- **Firefox** keeps only add-ons signed by Mozilla. If this release has none, the add-on works until you quit Firefox.
 
 **No sound, or something missing?** See [If something is wrong](docs/MANUAL.md#if-something-is-wrong).
 

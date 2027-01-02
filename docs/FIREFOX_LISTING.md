@@ -1,5 +1,7 @@
 # Uploading the Firefox add-on to Mozilla
 
+In the store since January 2027: <https://addons.mozilla.org/firefox/addon/vsc-tab-control/>. Version 1.2.0 there has the same code as the add-on in VSC 1.5.0.
+
 File: `release/VSC-tab-control-firefox-<version>.zip`, made by `scripts/build_release.sh`.
 Page: <https://addons.mozilla.org/developers/addon/submit/>. The account is free.
 
@@ -11,8 +13,8 @@ Page: <https://addons.mozilla.org/developers/addon/submit/>. The account is free
    data collection is known everywhere, also on Android, and Mozilla's check has nothing to warn about.
 3. Minified or generated code: **No**.
 4. Fill in the texts below. The email address and your profile name are visible to everyone.
-5. With *On your own*, or once the store has approved it: download the signed `.xpi`, save it as
-   `signed/firefox.xpi` and run `scripts/build_release.sh`. The button in VSC then installs it for good.
+5. Firefox updates the add-on by itself once the store has approved it. To put a signed one into VSC as well: download the
+   `.xpi`, save it as `signed/firefox.xpi` and run `scripts/build_release.sh`. The button in VSC then installs that one.
    If the unsigned one is loaded, restart Firefox afterwards, or two of them are at work.
 
 Mozilla takes each version number once. For the next upload, raise it in `firefox-extension/manifest.json`.
@@ -23,11 +25,11 @@ VSC Tab Control
 
 ## Summary (at most 250 characters)
 
-Volume, mute, play/pause and a level meter for every Firefox tab, in the mixer of VSC, an audio control app for macOS. It does nothing without VSC.
+Volume, mute, play/pause and a level meter for every Firefox tab, in the mixer of VSC, an audio control app for macOS and Linux. It does nothing without VSC.
 
 ## Description
 
-VSC is a free, open source app for macOS that sits between your apps and your loudspeakers or headphones: EQ, routing, and a volume for each app. Browsers mix all tabs into one signal, so VSC alone can only control Firefox as a whole. This add-on gives it every tab.
+VSC is a free, open source app for macOS and Linux that sits between your apps and your loudspeakers or headphones: EQ, routing, and a volume for each app. Browsers mix all tabs into one signal, so VSC alone can only control Firefox as a whole. This add-on gives it every tab.
 
 In the Apps view of VSC you get, for each tab with sound:
 
@@ -38,7 +40,7 @@ In the Apps view of VSC you get, for each tab with sound:
 - Ducking: a tab gets quieter while another tab or app plays
 - One click to jump to the tab
 
-You need VSC on the same Mac: https://github.com/fxk3ng/VSC/releases/latest
+You need VSC on the same computer: https://github.com/fxk3ng/VSC/releases/latest
 
 Good to know: the volume of a tab can be turned down, not above 100 %. Sound that a page makes without a video or audio element (some games) can be muted, but not turned down.
 
@@ -62,7 +64,7 @@ Tabs in private windows are only included if you allow the add-on in private win
 
 ## Notes to the reviewer
 
-The add-on is the counterpart of VSC, a macOS app (macOS 14.4 or later). Without the app it tries to reach http://127.0.0.1:8777 once a second and changes nothing in any page.
+The add-on is the counterpart of VSC, an app for macOS 14.4 or later and for Linux. Without the app it tries to reach http://127.0.0.1:8777 once a second and changes nothing in any page.
 
 To test: install VSC from https://github.com/fxk3ng/VSC/releases/latest, open it, open Apps, and play a video in Firefox. The tab appears below Firefox with volume, mute, play/pause and level.
 

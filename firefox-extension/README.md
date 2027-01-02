@@ -32,21 +32,17 @@ Looked at in December 2026, with version 162. None of it replaces the add-on:
 What did change is `captureStream()`, standard since version 149. The level of a
 tab is only possible because of it.
 
-## Install (temporary, for development)
+## Install
 
-Firefox only permanently installs add-ons signed by Mozilla, so for now load it
-temporarily — this has to be redone after each Firefox restart:
+**[VSC Tab Control in Mozilla's add-on store](https://addons.mozilla.org/firefox/addon/vsc-tab-control/)**: signed, stays installed, updates itself.
+
+For development, load the files from here. They take the place of the one from the store until Firefox quits:
 
 1. Open `about:debugging#/runtime/this-firefox`
-2. **Load Temporary Add-on…**
-3. Select `firefox-extension/manifest.json`
+2. **Load Temporary Add-on…** and select `firefox-extension/manifest.json`
 
 Tabs appear underneath the Firefox row in the VSC mixer's **Apps** tab within a
-second or so. For a permanent install the add-on needs signing via
-`web-ext sign` and a Mozilla add-on account.
-
-`scripts/sign_firefox_addon.sh` does that; the next build puts the signed add-on
-into the app. By hand, or for the public store: `docs/FIREFOX_LISTING.md`.
+second or so. How a new version gets into the store: `docs/FIREFOX_LISTING.md`.
 
 The id in the manifest is public and must stay as it is once Mozilla has signed a
 version: with another one, Firefox takes it for a different add-on.

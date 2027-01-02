@@ -25,7 +25,7 @@ Open **VSC Engine**. The same controls are also at <http://localhost:8777> in an
 | Microphone | The way of a microphone into VSC, for recording: which one, its EQ, a plugin, and the channels it goes to |
 | Apps | Volume, mute and transport for each app. At 0 dB an app plays untouched; at any other volume it runs through VSC. **Master** and **Slave** set who lowers whom; press the lit one again to leave an app out |
 | Measure | The setup assistant for placement and measurement, single measurements, and the stored ones, see below |
-| Settings | Devices, format, browser plugin, access from other devices, tour and setup guide |
+| Settings | Devices, format, [browser plugin](#browser-tabs), access from other devices, tour and setup guide |
 
 Blue always means: this is on, you hear it. What you are only looking at is marked in white.
 
@@ -69,6 +69,16 @@ System Settings > Menu Bar. Opening VSC again from the Applications folder alway
 On Linux the icon is where your desktop shows such icons, on Ubuntu at the top right. There, a click opens a short menu; **Volumes** is the panel. KDE opens the panel at once.
 A desktop without a place for icons, such as GNOME without the AppIndicator extension, puts the closed window to the minimised ones. Opening VSC again brings it back everywhere.
 Quit with **Ctrl+Q**, in the menu of the icon, or with **Settings > About > Quit VSC**.
+
+## Browser tabs
+
+A browser gives VSC all its tabs as one sound. With the browser plugin, every tab gets its own volume, mute, level, play and pause, and **Master** or **Slave**.
+
+- **Firefox** (142 or newer): open [VSC Tab Control in Mozilla's store](https://addons.mozilla.org/firefox/addon/vsc-tab-control/) and click **Add to Firefox**. It stays installed and updates itself.
+  In VSC 1.5.0 the button **Install the plugin in Firefox** still shows another way, which lasts only until you quit Firefox. Use the store instead.
+- **Chrome, Brave, Edge and other Chromium browsers:** click **Install the plugin** in Settings and follow the steps there. Leave Developer mode on, or the browser turns the plugin off.
+
+Settings says **Installed and connected** when it works. The volume of a tab goes up to 0 dB, not above.
 
 ## Plugins
 
@@ -451,4 +461,6 @@ or JACK instead of PipeWire, VSC cannot work.
 - **"Controls are not available":** another program uses port 8777. VSC keeps trying.
 - **A plugin says that it reports an error when it starts:** ask its maker for a newer version. Apple's own test in Terminal shows the same
   for Audio Units: `auval -a` lists them, `auval -v` with the three codes tests one.
+- **Firefox is connected, but Settings keeps offering an update, or the tabs jump:** an older copy of the plugin is at work, too. Open `about:addons`
+  in Firefox, keep the **VSC Tab Control** from Mozilla's store, remove the other one, and restart Firefox.
 - **An app is missing under Apps:** it appears once it plays something.
